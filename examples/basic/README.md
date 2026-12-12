@@ -78,3 +78,27 @@ PRINT Geometry.MaxSides
 
 Both forms carry the opaque `Circle` type with its identity intact, so a handle
 from one import style is the same type as a handle from the other.
+
+## A standalone program: binary-heap priority queue
+
+`heap.bas` is a single BASIC program (no module) that implements a binary
+min-heap and drains it as a priority queue. It exercises arrays, `PROC` and
+`FN` routines, module-scope globals, and `WHILE`/`FOR` control flow. It sifts
+keys up and down a 1-based array, builds a heap from an unordered array in one
+bottom-up pass, then pops every key to print them in ascending order.
+
+```sh
+skj-bc -o build/heap.s heap.bas
+skj-as -o build/heap.o build/heap.s
+skj-ld -o build/heap build/start.o build/basic_rt.o build/heap.o
+qemu-m68k build/heap
+```
+
+The toolkit wires this up as `make test-basic-heap`, which checks the output
+against `heap.expected`; it is part of `make check`.
+
+Note the 1-based indexing against a `DIM` bound: `DIM keys(11)` gives valid
+indices `0..10`, so the program can use `keys(1..10)`. A subscript past the
+bound (`keys(11)` here, or any negative index) is a fault while range checking
+is on, which is the default. See the Metacommands section of
+[the BASIC guide](../../doc/languages/basic.md) for `$CHECK BOUNDS`.

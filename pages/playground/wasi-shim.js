@@ -66,10 +66,21 @@
             return new TextDecoder().decode(u8().subarray(ptr, ptr + len));
         }
 
-        // normalize "./in.scm" / "in.scm" -> "in.scm"
+        // Normalize a memfs path: drop a leading "/" or "./", then collapse "."
+        // and ".." segments, so a relative include like libc/../runtime/rng.h
+        // resolves to the key runtime/rng.h.  The memfs is a flat map keyed by
+        // these normalized paths, so a lookup has to match the stored key.
         function norm(p) {
-            p = p.replace(/^\.\//, "");
-            return p.replace(/^\/+/, "");
+            p = p.replace(/^\/+/, "");
+            var parts = p.split("/");
+            var stack = [];
+            for (var i = 0; i < parts.length; i++) {
+                var seg = parts[i];
+                if (seg === "" || seg === ".") continue;
+                if (seg === "..") { if (stack.length) stack.pop(); continue; }
+                stack.push(seg);
+            }
+            return stack.join("/");
         }
 
         var imports = {

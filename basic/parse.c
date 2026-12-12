@@ -7,6 +7,7 @@
    variables, and the aggregates, lands in later 0.48.0 phases. The scanner is
    pull-based (lexer_next); the parser keeps one token of lookahead. */
 
+#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -38,6 +39,8 @@ struct parser {
     const char       *filename;
     struct const_ent *consts;     /* defined integer constants */
     struct mod_ent   *modules;    /* qualified-imported modules (IMPORT M) */
+    int               checks_bounds; /* array range checking on (the $CHECK BOUNDS
+                                        state); region-scoped by source position */
 };
 
 /* Import search directories (-I), borrowed from the driver. Consulted in order
@@ -95,6 +98,7 @@ mknode(struct parser *p, int kind)
     struct node *n = arena_zalloc(p->arena, sizeof(*n));
     n->kind = kind;
     n->line = p->cur.line;
+    n->rcheck = p->checks_bounds;
     return n;
 }
 
@@ -162,7 +166,7 @@ scalar_decl_type(struct parser *p)
    for the qualified form, matching how the opaque type was registered on
    import). -1 if none of these. */
 static int
-decl_type_spec(struct parser *p, char **recname, int *velem)
+decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt)
 {
     int t;
     char *name;
@@ -170,6 +174,43 @@ decl_type_spec(struct parser *p, char **recname, int *velem)
 
     if (velem)
         *velem = -1;
+    if (outpt)
+        *outpt = NULL;
+
+    /* PROC(...) : a procedure value type. The parameter list is scalar types
+       only (the crossable value classes), kept as an N_PROCTYPE node whose `a`
+       is a chain of N_PARAM nodes carrying each parameter's TY_DECL_*. */
+    if (is_kw(p, KW_PROC)) {
+        struct node *pt = mknode(p, N_PROCTYPE);
+        struct node *tail = NULL;
+        advance(p);                 /* PROC */
+        expect(p, TK_LPAREN, "expected '(' after PROC in a procedure type");
+        if (p->cur.kind != TK_RPAREN) {
+            for (;;) {
+                int st = scalar_decl_type(p);
+                struct node *pm;
+                if (st < 0)
+                    perr(p, "a PROC(...) type takes scalar parameter types "
+                            "(INT, FLOAT, BYTE, STRING) only");
+                pm = mknode(p, N_PARAM);
+                pm->op = st;
+                if (tail)
+                    tail->next = pm;
+                else
+                    pt->a = pm;
+                tail = pm;
+                if (p->cur.kind != TK_COMMA)
+                    break;
+                advance(p);
+            }
+        }
+        expect(p, TK_RPAREN, "expected ')' to close a PROC(...) type");
+        if (outpt)
+            *outpt = pt;
+        if (recname)
+            *recname = NULL;
+        return TY_DECL_PROC;
+    }
 
     /* VECTOR OF <element>: the element is a scalar, STRING, or record type
        (a vector of a vector is not allowed). */
@@ -178,11 +219,13 @@ decl_type_spec(struct parser *p, char **recname, int *velem)
         int et;
         advance(p);                 /* VECTOR */
         expect_kw(p, KW_OF, "expected OF after VECTOR");
-        et = decl_type_spec(p, &ename, NULL);
+        et = decl_type_spec(p, &ename, NULL, NULL);
         if (et < 0)
             perr(p, "VECTOR OF needs an element type");
         if (et == TY_DECL_VECTOR)
             perr(p, "a VECTOR OF a VECTOR is not supported");
+        if (et == TY_DECL_PROC)
+            perr(p, "a VECTOR OF a PROC is not supported");
         if (recname)
             *recname = ename;       /* element record name, or NULL */
         if (velem)
@@ -305,6 +348,16 @@ parse_primary(struct parser *p)
     if (p->cur.kind == TK_INT_LIT) {
         n = mknode(p, N_INT);
         n->ival = (long)p->cur.int_val;
+        advance(p);
+        return n;
+    }
+    if (p->cur.kind == TK_AT) {
+        /* @name : the procedure value of a named PROC. */
+        advance(p);                 /* '@' */
+        if (p->cur.kind != TK_IDENT)
+            perr(p, "expected a PROC name after '@'");
+        n = mknode(p, N_ADDR);
+        n->name = ident_text(p);
         advance(p);
         return n;
     }
@@ -755,10 +808,12 @@ parse_dim(struct parser *p, struct node ***tail)
         {
             char *rn;
             int velem = -1;
-            t = decl_type_spec(p, &rn, &velem);
+            t = decl_type_spec(p, &rn, &velem, &n->ptype);
             if (t < 0)
                 perr(p, "a DIM variable needs a type (INT, FLOAT, BYTE, "
-                        "STRING, a record type, or VECTOR OF one)");
+                        "STRING, a record type, VECTOR OF one, or PROC(...))");
+            if (t == TY_DECL_PROC && n->a)
+                perr(p, "an array of PROC values is not supported");
             n->op = t;
             n->sval = rn;               /* record type name, or NULL */
             n->velem = velem;           /* VECTOR element type, else -1 */
@@ -1194,13 +1249,15 @@ parse_params(struct parser *p)
             pm->name = ident_text(p);
             advance(p);
             expect_kw(p, KW_AS, "expected AS in a parameter");
-            t = decl_type_spec(p, &rn, &pm->velem);
+            t = decl_type_spec(p, &rn, &pm->velem, &pm->ptype);
             if (t < 0)
                 perr(p, "a parameter needs a type (INT, FLOAT, BYTE, STRING, "
-                        "a record type, or VECTOR OF one)");
+                        "a record type, VECTOR OF one, or PROC(...))");
             if (t == TY_DECL_VECTOR && pm->ival)
                 perr(p, "REF is not allowed on a VECTOR; a vector already passes "
                         "by reference");
+            if (t == TY_DECL_PROC && pm->ival)
+                perr(p, "REF is not allowed on a PROC(...) parameter");
             pm->op = t;
             pm->sval = rn;
             *tail = pm;
@@ -1251,9 +1308,11 @@ parse_fn(struct parser *p)
     advance(p);
     n->a = parse_params(p);
     expect_kw(p, KW_AS, "expected AS before the FN return type");
-    t = decl_type_spec(p, &n->sval, &n->velem);
+    t = decl_type_spec(p, &n->sval, &n->velem, NULL);
     if (t < 0)
         perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
+    if (t == TY_DECL_PROC)
+        perr(p, "an FN cannot return a PROC(...) value");
     n->op = t;
     if (p->cur.kind == TK_COMMA)
         perr(p, "multiple FN return values are not yet supported");
@@ -1295,9 +1354,11 @@ parse_declare(struct parser *p)
         advance(p);
         n->a = parse_params(p);
         expect_kw(p, KW_AS, "expected AS before the FN return type");
-        t = decl_type_spec(p, &n->sval, &n->velem);
+        t = decl_type_spec(p, &n->sval, &n->velem, NULL);
         if (t < 0)
             perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
+        if (t == TY_DECL_PROC)
+            perr(p, "an FN cannot return a PROC(...) value");
         n->op = t;
         if (p->cur.kind == TK_COMMA)
             perr(p, "multiple FN return values are not yet supported");
@@ -1396,9 +1457,11 @@ parse_type(struct parser *p)
         fld->name = ident_text(p);
         advance(p);
         expect_kw(p, KW_AS, "expected AS in a field");
-        t = decl_type_spec(p, &rn, NULL);
+        t = decl_type_spec(p, &rn, NULL, NULL);
         if (t < 0)
             perr(p, "a field needs a type");
+        if (t == TY_DECL_PROC)
+            perr(p, "a record field cannot be a PROC(...) value");
         fld->op = t;
         fld->sval = rn;
         *tail = fld;
@@ -1413,10 +1476,60 @@ parse_type(struct parser *p)
 }
 
 /* A single statement, appended through *tail (so DIM can emit several). */
+/* Is the current token an identifier equal to w, ignoring case? Metacommand
+   words (CHECK, BOUNDS, ON, OFF) are ordinary identifiers, not reserved. */
+static int
+meta_word(struct parser *p, const char *w)
+{
+    size_t n = strlen(w), i;
+
+    if (p->cur.kind != TK_IDENT || p->cur.length != n)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (toupper((unsigned char)p->cur.lexeme[i]) != toupper((unsigned char)w[i]))
+            return 0;
+    return 1;
+}
+
+/* A metacommand line, `$CHECK BOUNDS ON|OFF`. It sets a compile-time flag by
+   source position (region scope, like a Pascal {$R+}/{$R-}) and emits no
+   runtime node, so it takes effect for the statements that follow it until the
+   next matching directive or the end of the module. BOUNDS is the only check
+   today; it governs fixed-array subscript range checking, which is on by
+   default. Vectors are always range-checked (their length is dynamic). */
+static void
+parse_metacommand(struct parser *p)
+{
+    int on;
+
+    advance(p);                         /* consume '$' */
+    if (!meta_word(p, "CHECK"))
+        perr(p, "unknown metacommand; expected $CHECK");
+    advance(p);
+    if (!meta_word(p, "BOUNDS"))
+        perr(p, "expected a check name after $CHECK (only BOUNDS)");
+    advance(p);
+    if (meta_word(p, "ON"))
+        on = 1;
+    else if (meta_word(p, "OFF"))
+        on = 0;
+    else {
+        perr(p, "expected ON or OFF after $CHECK BOUNDS");
+        return;                         /* not reached */
+    }
+    advance(p);
+    p->checks_bounds = on;
+}
+
 static void
 parse_statement(struct parser *p, struct node ***tail)
 {
     struct node *n;
+
+    if (p->cur.kind == TK_DOLLAR) {
+        parse_metacommand(p);           /* flips a compile flag, emits no node */
+        return;
+    }
 
     if (p->cur.kind == TK_KEYWORD) {
         switch (p->cur.keyword) {
@@ -1815,6 +1928,7 @@ parse_program(struct arena *a, const char *src, size_t len, const char *filename
     p.filename = filename;
     p.consts = NULL;
     p.modules = NULL;
+    p.checks_bounds = 1;          /* array range checking is on by default */
     lexer_init(&p.lx, src, len);
     advance(&p);
 

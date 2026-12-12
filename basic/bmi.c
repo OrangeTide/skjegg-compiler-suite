@@ -17,7 +17,7 @@
 /* ---- value classes ---- */
 
 static const char *const class_name[] = {
-    "void", "i8", "i16", "i32", "i64", "f32", "f64", "str", "handle"
+    "void", "i8", "i16", "i32", "i64", "f32", "f64", "str", "handle", "proc"
 };
 
 static const char *
@@ -68,7 +68,16 @@ write_param(FILE *out, struct node *pm, int is_ext)
 {
     if (pm->op == TY_DECL_RECORD)
         fprintf(out, "handle %s ", pm->sval);   /* a named opaque handle */
-    else if (pm->ival)
+    else if (pm->op == TY_DECL_PROC) {
+        /* a procedure value: the class "proc" then its own scalar signature.
+           The callback is BASIC-compiled, so its parameters keep their native
+           widths (INT is i64, not the C `int` an EXTERNAL scalar would use). */
+        struct node *sp;
+        fputs("proc ( ", out);
+        for (sp = pm->ptype->a; sp; sp = sp->next)
+            fprintf(out, "%s ", class_to_str(decl_to_class_ext(sp->op, 0)));
+        fputs(") ", out);
+    } else if (pm->ival)
         fprintf(out, "ref %s ", class_to_str(decl_to_class_ext(pm->op, is_ext)));
     else
         fprintf(out, "%s ", class_to_str(decl_to_class_ext(pm->op, is_ext)));
@@ -234,6 +243,30 @@ read_sig(struct bmi_lex *lx, struct arena *a, struct bmi_sym *sym, int want_ret)
         if (cls == BMI_HANDLE)
             sym->param_type[sym->nparam] =
                 read_ident(lx, a, "an opaque type name after 'handle'");
+        /* a procedure value carries its own scalar signature: "proc ( c0 ... )" */
+        if (cls == BMI_PROCVAL) {
+            int pn = 0;
+            bmi_tok(lx, &t, &n);
+            if (!tok_is(t, n, "("))
+                die("%s:%d: expected '(' after 'proc' in a .bmi signature",
+                    lx->name, lx->line);
+            for (;;) {
+                int pc;
+                bmi_tok(lx, &t, &n);
+                if (tok_is(t, n, ")"))
+                    break;
+                pc = (n == 0 || (n == 1 && t[0] == '\n')) ? -1
+                                                          : class_from_str(t, n);
+                if (pc < 0)
+                    die("%s:%d: bad procedure-value parameter class in .bmi",
+                        lx->name, lx->line);
+                if (pn >= BMI_MAXPARAM)
+                    die("%s:%d: too many procedure-value parameters in .bmi",
+                        lx->name, lx->line);
+                sym->param_proc[sym->nparam][pn++] = pc;
+            }
+            sym->param_proc_n[sym->nparam] = pn;
+        }
         sym->nparam++;
     }
     sym->ret = BMI_VOID;

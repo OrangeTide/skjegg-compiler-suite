@@ -1187,6 +1187,16 @@ vec_oob(void)
     exit(1);
 }
 
+/* A fixed-array subscript outside its declared dimension. The compiler emits a
+   call here from a range check (unless $CHECK BOUNDS OFF is in effect). */
+void
+__basic_arr_oob(void)
+{
+    static const char m[] = "basic: array index out of range\n";
+    write(2, m, (int)sizeof(m) - 1);
+    exit(1);
+}
+
 /* The address of element i, bounds-checked against the current length. The
    compiler loads or stores T through this pointer. */
 void *

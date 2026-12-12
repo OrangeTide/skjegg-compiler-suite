@@ -1851,6 +1851,14 @@ lvalue_type(struct cc_node *n)
     case ND_POST_INC:
     case ND_POST_DEC:
         return lvalue_type(n->a);
+    /* an assignment expression has the type of its left operand (the stored-to
+       lvalue, after conversion), so a chained or nested assignment used as a
+       value carries that type.  Without this `a = b = fexpr` typed the inner
+       assignment int and the outer store inserted a bogus int-to-float convert
+       (an invalid i32-into-f64 on WASM, a wrong cvtsi2sd on x86). */
+    case ND_ASSIGN:
+    case ND_COMPOUND_ASSIGN:
+        return lvalue_type(n->a);
     case ND_FLOATLIT:
         return n->type ? n->type : cc_type_int();
     case ND_INTLIT:

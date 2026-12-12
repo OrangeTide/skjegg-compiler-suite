@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>skjegg run</title>
+<style>
+  :root {
+    --bg: #0f1115; --panel: #171a21; --panel2: #1e222b; --border: #2a2f3a;
+    --fg: #d7dce5; --dim: #8b93a3; --accent: #5ab0f2; --green: #5fd38d; --red: #f27a7a;
+    --mono: 'IBM Plex Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', monospace;
+    --sans: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--sans);
+         display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+           padding: 10px 16px; background: var(--panel); border-bottom: 1px solid var(--border); }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+  header h1 .dim { color: var(--dim); font-weight: 400; }
+  header .spacer { flex: 1; }
+  button { font-family: var(--sans); font-size: 13px; color: var(--fg);
+           background: var(--panel2); border: 1px solid var(--border);
+           border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  main { flex: 1; display: flex; min-height: 0; }
+  .pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .screen-pane { flex: 1; border-right: 1px solid var(--border); align-items: center;
+                 justify-content: center; background: #0c0e12; }
+  .screen-pane.hidden { display: none; }
+  #screen { background: #000; image-rendering: pixelated; max-width: 100%; max-height: 100%; }
+  .console-pane { flex: 1; }
+  .pane-head { font-size: 11px; text-transform: uppercase; letter-spacing: .8px;
+               color: var(--dim); padding: 8px 14px; background: var(--panel);
+               border-bottom: 1px solid var(--border); }
+  #console { flex: 1; margin: 0; padding: 12px 16px; overflow: auto;
+             font-family: var(--mono); font-size: 13px; line-height: 1.5;
+             white-space: pre-wrap; word-break: break-word; background: #0c0e12; }
+  .log-info { color: var(--dim); } .log-ok { color: var(--green); }
+  .log-err { color: var(--red); } .log-out { color: var(--fg); }
+  footer { padding: 6px 16px; font-size: 12px; color: var(--dim);
+           background: var(--panel); border-top: 1px solid var(--border); }
+</style>
+</head>
+<body>
+<header>
+  <h1>skjegg <span class="dim">run</span></h1>
+  <div class="spacer"></div>
+  <button id="stopBtn" disabled title="Stop a running animation">Stop</button>
+  <button id="rerunBtn" disabled>Re-run</button>
+  <button id="closeBtn">Close</button>
+</header>
+<main>
+  <!-- The canvas pane is hidden until a program asks for graphics (the canvas
+       host-import ABI is not wired yet); console programs use the console pane. -->
+  <section class="pane screen-pane hidden" id="screenPane">
+    <canvas id="screen" width="320" height="240"></canvas>
+  </section>
+  <section class="pane console-pane">
+    <div class="pane-head">console</div>
+    <pre id="console"></pre>
+  </section>
+</main>
+<footer id="status">waiting for a program from the playground&hellip;</footer>
+
+<script>
+(function () {
+  "use strict";
+
+  var out = document.getElementById("console");
+  var status = document.getElementById("status");
+  var rerunBtn = document.getElementById("rerunBtn");
+  var closeBtn = document.getElementById("closeBtn");
+  var stopBtn = document.getElementById("stopBtn");
+
+  var worker = null;
+  var moduleBytes = null;   // a kept copy so Re-run works
+  var title = "program";
+
+  function log(text, cls) {
+    var span = document.createElement("span");
+    span.className = cls || "log-out";
+    span.textContent = text + (text.endsWith("\n") ? "" : "\n");
+    out.appendChild(span);
+    out.scrollTop = out.scrollHeight;
+  }
+
+  function killWorker() { if (worker) { worker.terminate(); worker = null; } }
+
+  // Draw a framebuffer the program presented: reveal the canvas pane, size the
+  // canvas to the frame, and blit the RGBA8888 pixels.
+  function drawFrame(buf, w, h) {
+    var pane = document.getElementById("screenPane");
+    var c = document.getElementById("screen");
+    pane.classList.remove("hidden");
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    var ctx = c.getContext("2d");
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(buf), w, h), 0, 0);
+  }
+
+  function endRun(statusText) {
+    status.textContent = statusText;
+    rerunBtn.disabled = false; stopBtn.disabled = true;
+  }
+
+  function run() {
+    if (!moduleBytes) return;
+    killWorker();
+    rerunBtn.disabled = true; stopBtn.disabled = false;
+    status.textContent = "running…";
+    log("$ ./" + title, "log-info");
+    worker = new Worker("run-worker.js");
+    worker.onmessage = function (ev) {
+      var m = ev.data;
+      if (m.type === "frame") { drawFrame(m.pixels, m.w, m.h); return; }
+      if (m.type === "done") {
+        if (m.stdout) log(m.stdout, "log-out");
+        if (m.stderr) log(m.stderr, "log-info");
+        log("Program exited with code " + m.code + ".", "log-ok");
+        endRun("done");
+      } else if (m.type === "run-error") {
+        log("Could not run the module: " + m.message, "log-err");
+        if (/stack|tag|instantiate/i.test(m.message))
+          log("This program may use delimited continuations, which need a\n" +
+              "WasmFX-capable engine; it still compiled correctly.", "log-info");
+        endRun("run error");
+      }
+    };
+    worker.onerror = function (e) {
+      log("Worker failed: " + (e.message || e), "log-err");
+      endRun("worker error");
+    };
+    // the worker copies the bytes (new Uint8Array), so no transfer is needed and
+    // moduleBytes stays intact for Re-run.  frame:true marks this as the canvas
+    // host, so the worker drives an exported skj_frame loop here.
+    worker.postMessage({ type: "run", wasm: moduleBytes, frame: true });
+  }
+
+  // ---- input: forward keyboard and pointer events to the frame loop ----
+  function sendEvent(type, code, x, y) {
+    if (worker) worker.postMessage({ type: "event",
+      ev: { type: type, code: code | 0, x: x | 0, y: y | 0 } });
+  }
+  function logicalXY(e) {
+    var c = document.getElementById("screen");
+    var r = c.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) return [0, 0];
+    return [(e.clientX - r.left) * (c.width / r.width),
+            (e.clientY - r.top) * (c.height / r.height)];
+  }
+  window.addEventListener("keydown", function (e) {
+    if (["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"," "].indexOf(e.key) >= 0)
+      e.preventDefault();
+    sendEvent(1 /* key down */, e.keyCode, 0, 0);
+  });
+  window.addEventListener("keyup", function (e) { sendEvent(2, e.keyCode, 0, 0); });
+  (function () {
+    var c = document.getElementById("screen");
+    c.addEventListener("pointermove", function (e) { var p = logicalXY(e); sendEvent(3, 0, p[0], p[1]); });
+    c.addEventListener("pointerdown", function (e) { var p = logicalXY(e); sendEvent(4, e.button, p[0], p[1]); });
+    c.addEventListener("pointerup",   function (e) { var p = logicalXY(e); sendEvent(5, e.button, p[0], p[1]); });
+  })();
+
+  rerunBtn.addEventListener("click", run);
+  stopBtn.addEventListener("click", function () {
+    if (worker) worker.postMessage({ type: "stop" });
+  });
+  closeBtn.addEventListener("click", function () { window.close(); });
+  window.addEventListener("beforeunload", killWorker);
+
+  // Receive the compiled module from the playground that opened this tab. The
+  // opener answers our readiness ping with the bytes; we verify the origin.
+  window.addEventListener("message", function (ev) {
+    if (ev.origin !== location.origin) return;
+    var m = ev.data;
+    if (!m || m.type !== "runtab-module") return;
+    title = m.title || "program";
+    document.title = title + " — skjegg run";
+    moduleBytes = m.wasm;
+    run();
+  });
+
+  if (window.opener) {
+    window.opener.postMessage({ type: "runtab-ready" }, location.origin);
+    status.textContent = "loading the program…";
+  } else {
+    status.textContent = "open this from the playground's ‘Run in new tab’ button";
+    log("This page runs a program compiled in the skjegg playground. Open it " +
+        "with the playground's ‘Run in new tab’ button rather than directly.",
+        "log-info");
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,6 +1,6 @@
 /* wld_main.c : skj-ld-wasm, the in-tree WebAssembly linker driver.
 
-   Usage: skj-ld-wasm [-o out.wasm] [--export NAME]... [--no-entry] input...
+   Usage: skj-ld-wasm [-o out.wasm] [--export NAME]... [--export-if-defined NAME]... [--no-entry] input...
 
    Each input is a relocatable object skj-cc-wasm emits, or an ar archive (.a)
    of them; the linker links them into a complete module.  Inputs are processed
@@ -23,7 +23,7 @@ static void
 usage(FILE *f)
 {
     fprintf(f, "usage: skj-ld-wasm [-o out.wasm] [--export NAME]... "
-               "[--no-entry] input...\n");
+               "[--export-if-defined NAME]... [--no-entry] input...\n");
 }
 
 int
@@ -32,7 +32,8 @@ main(int argc, char **argv)
     const char *outpath = "a.out.wasm";
     const char **inputs = xmalloc((size_t)argc * sizeof(char *));
     const char **exports = xmalloc((size_t)argc * sizeof(char *));
-    int ninputs = 0, nexports = 0, entry = 1, i;
+    const char **optexports = xmalloc((size_t)argc * sizeof(char *));
+    int ninputs = 0, nexports = 0, noptexports = 0, entry = 1, i;
     struct wobjvec vec = { NULL, 0, 0 };
 
     util_set_progname("skj-ld-wasm");
@@ -51,6 +52,12 @@ main(int argc, char **argv)
             exports[nexports++] = argv[i];
         } else if (strncmp(a, "--export=", 9) == 0) {
             exports[nexports++] = a + 9;
+        } else if (strcmp(a, "--export-if-defined") == 0) {
+            if (++i >= argc)
+                die("skj-ld-wasm: --export-if-defined needs an argument");
+            optexports[noptexports++] = argv[i];
+        } else if (strncmp(a, "--export-if-defined=", 20) == 0) {
+            optexports[noptexports++] = a + 20;
         } else if (strcmp(a, "--no-entry") == 0) {
             entry = 0;
         } else if (strcmp(a, "-h") == 0 || strcmp(a, "--help") == 0) {
@@ -80,6 +87,7 @@ main(int argc, char **argv)
     if (vec.n == 0)
         die("skj-ld-wasm: no object members to link");
 
-    wlink(vec.objs, vec.n, exports, nexports, entry, outpath);
+    wlink(vec.objs, vec.n, exports, nexports, optexports, noptexports,
+          entry, outpath);
     return 0;
 }

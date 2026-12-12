@@ -32,6 +32,8 @@ typedef enum {
     TK_EQ,          /* '=' : assignment or equality by context */
     TK_NE, TK_LT, TK_LE, TK_GT, TK_GE,
     TK_PLUS, TK_MINUS, TK_STAR, TK_SLASH, TK_CARET,
+    TK_DOLLAR,      /* '$' : begins a metacommand line, e.g. $CHECK BOUNDS OFF */
+    TK_AT,          /* '@' : the procedure-value operator, @name */
 
     TK_KEYWORD,
 
@@ -113,6 +115,9 @@ enum node_kind {
     N_STR,        /* sval/slen = unescaped string literal bytes */
     N_BINOP,      /* op = a bop operator id; a, b. Covers arithmetic,
                      comparisons, bitwise, logical AND/OR, and '^' (power). */
+    N_ADDR,       /* @name : the procedure value of PROC `name`; name holds it */
+    N_PROCTYPE,   /* a PROC(...) type: a = N_PARAM list giving the parameter
+                     types (each N_PARAM carries op = TY_DECL_* only) */
     N_NEG,        /* a = operand of a unary minus */
     N_NOT,        /* a = operand of logical NOT (nonzero -> 0, zero -> 1) */
     N_BNOT,       /* a = operand of bitwise BNOT (x XOR -1) */
@@ -195,7 +200,7 @@ enum { WI_VALUE, WI_RANGE, WI_REL };
 /* Declared type for an N_DIM / N_PARAM / FN-return op field. TY_DECL_RECORD
    names a record type whose name is carried in the node's sval. */
 enum { TY_DECL_INT, TY_DECL_FLOAT, TY_DECL_BYTE, TY_DECL_STRING, TY_DECL_RECORD,
-       TY_DECL_VECTOR };
+       TY_DECL_VECTOR, TY_DECL_PROC };
 
 /* AST operator ids for N_BINOP's op field. These have their own numbering,
    independent of TokenKind and Keyword, so the AST never conflates two lexer
@@ -213,6 +218,9 @@ enum bop {
 struct node {
     int           kind;
     int           line;
+    int           rcheck;  /* range checking in effect where this node was parsed
+                              (the $CHECK BOUNDS state); read for an N_CALL used as
+                              an array subscript */
     int           is_export; /* N_PROC/N_FN/N_TYPE/N_CONST: part of a module's interface */
     int           op;      /* operator / separator, by kind */
     int           velem;   /* N_DIM/N_PARAM/N_FIELD: the VECTOR element's TY_DECL_*
@@ -227,6 +235,9 @@ struct node {
     char         *link;    /* N_PROC/N_FN: the C symbol of an EXTERNAL
                               declaration (bodyless, binds to a foreign routine),
                               or NULL for an ordinary routine */
+    struct node  *ptype;   /* N_DIM/N_PARAM with op == TY_DECL_PROC: the
+                              N_PROCTYPE node holding the procedure type's
+                              parameter list */
     struct node  *a;
     struct node  *b;
     struct node  *c;       /* IF else body; FOR step; CASE else body */
@@ -239,10 +250,11 @@ struct node {
    The reader turns a .bmi member back into this structure; the writer emits one
    from a module's AST. Both are in bmi.c. The value classes are primitives only:
    a BASIC INT is i64, BYTE is i8, FLOAT is f64, STRING is a BASIC string handle
-   (str), and an opaque exported TYPE is a handle. */
+   (str), an opaque exported TYPE is a handle, and a PROC(...) procedure value is
+   proc (a code pointer carrying its own scalar parameter signature). */
 enum bmi_class {
     BMI_VOID, BMI_I8, BMI_I16, BMI_I32, BMI_I64,
-    BMI_F32, BMI_F64, BMI_STR, BMI_HANDLE
+    BMI_F32, BMI_F64, BMI_STR, BMI_HANDLE, BMI_PROCVAL
 };
 enum bmi_kind { BMI_CONST, BMI_TYPE, BMI_FUNC, BMI_PROC };
 
@@ -260,6 +272,11 @@ struct bmi_sym {
     char           *param_type[BMI_MAXPARAM]; /* opaque type name when the param
                                                  class is BMI_HANDLE, else NULL */
     int             param_ref[BMI_MAXPARAM]; /* 1 = passed by reference (a pointer) */
+    int             param_proc_n[BMI_MAXPARAM]; /* when the param class is
+                                                   BMI_PROCVAL, how many scalar
+                                                   params the procedure value takes */
+    int             param_proc[BMI_MAXPARAM][BMI_MAXPARAM]; /* those scalar
+                                                   classes, when BMI_PROCVAL */
     struct bmi_sym *next;
 };
 

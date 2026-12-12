@@ -304,6 +304,8 @@ lexer_next(Lexer *lx)
     case '*': return make(TK_STAR, line);
     case '/': return make(TK_SLASH, line);
     case '^': return make(TK_CARET, line);
+    case '$': return make(TK_DOLLAR, line);
+    case '@': return make(TK_AT, line);
     case '=': return make(TK_EQ, line);
     case '<':
         if (peek_ch(lx) == '=') { lx->pos++; return make(TK_LE, line); }

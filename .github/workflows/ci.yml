@@ -66,6 +66,12 @@ jobs:
       - name: GC unit tests
         run: make test-gc
 
+      - name: Software framebuffer unit tests
+        run: make test-gfx
+
+      - name: Canvas-2D engine unit tests
+        run: make test-canvas2d
+
       # The full qemu matrix: every front end x backend suite, the IR-builder
       # integration tests (fpu / i64 / ops / f32-diff), the RV32 binutils-free
       # toolchain, and the Excelsior codegen tiers.
@@ -329,7 +335,11 @@ jobs:
   # module with skjegg's own tools and proves its output matches the native
   # cross compiler byte for byte; check-playground-selfhost drives the browser
   # playground pipeline on the host (each self-hosted compiler wasm compiles a
-  # sample, skj-ld.wasm links it, the module runs).  None need a cross toolchain
+  # sample, skj-ld.wasm links it, the module runs); check-selfhost-cc-wasm goes
+  # one further and rebuilds skj-cc.wasm from its own 41 TUs with skj-cc.wasm and
+  # skj-ld.wasm, then compiles and runs a program with the result (the headless
+  # proof of the playground's multi-file "compile the compiler" path).  None need
+  # a cross toolchain
   # or qemu, only the three WASM
   # tools: wat2wasm (apt wabt), wasm-ld (apt lld), and wasmtime (pinned release
   # download, since it is not an apt package).  The lanes skip cleanly when a
@@ -356,6 +366,13 @@ jobs:
           curl -sSfL "https://github.com/bytecodealliance/wasmtime/releases/download/${WASMTIME_VERSION}/${dir}.tar.xz" \
             | tar xJ
           echo "$GITHUB_WORKSPACE/$dir" >> "$GITHUB_PATH"
+      - name: Install deno
+        # deno runs the playground "Build project" check: it is the only JS engine
+        # on hand that runs the wasi-shim and WebAssembly to drive the browser
+        # data path headlessly (check-playground-project).
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
       - name: Verify the WASM tools are present
         run: |
           for t in wat2wasm wasm-ld wasmtime; do
@@ -368,4 +385,7 @@ jobs:
                check-wasm-ld-archive \
                check-libc-wasm check-cc-wasm check-bc-wasm check-pc-wasm \
                check-sc-wasm check-mooc-wasm check-selfhost-wasm \
-               check-playground-selfhost
+               check-playground-selfhost check-selfhost-cc-wasm \
+               check-playground-project check-canvas-present check-canvas-frame \
+               check-canvas-gfx check-canvas2d check-canvas-pascal \
+               check-canvas-basic

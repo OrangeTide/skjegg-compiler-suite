@@ -24,7 +24,13 @@
    this handle; reading it whole yields TY_HANDLE, while a field access (valid
    only inside the defining module, where the record's fields are known) reaches
    through it. Like a STRING, a handle is a pointer and follows the target width. */
-enum { TY_INT, TY_FLOAT, TY_BYTE, TY_STRING, TY_RECORD, TY_HANDLE, TY_VECTOR };
+/* TY_PROC is a procedure value: a pointer-width code pointer to a PROC. Like a
+   STRING or HANDLE it is a pointer and follows the target width. A val of this
+   type carries the signature's ptype_tbl index in `rec`, so a procedure value is
+   checked structurally (same parameter types) on assignment, argument passing,
+   and an indirect call. */
+enum { TY_INT, TY_FLOAT, TY_BYTE, TY_STRING, TY_RECORD, TY_HANDLE, TY_VECTOR,
+       TY_PROC };
 
 /* Pointer width follows the target (ir/target.h): LP64 on x86-64/arm64, ILP32 on
    ColdFire/rv32/MIPS. A pointer value (STRING or HANDLE handle, a record/array
@@ -142,6 +148,68 @@ struct func_ent {
 static struct func_ent *func_tbl;
 static int              nfunc, func_cap;
 
+/* Procedure-type signatures. Each entry is the parameter type list of a
+   PROC(...) type; the return is always void. A procedure value (TY_PROC) carries
+   its entry's index, so two procedure types are the same type when they intern
+   to the same index. Interned once per compile and never freed (arena-lived
+   names are not held here, only TY_* codes). */
+#define MAX_PTYPE_PARAMS MAX_PARAMS
+struct proc_type {
+    int nparams;
+    int param_ty[MAX_PTYPE_PARAMS];     /* TY_INT/TY_FLOAT/TY_BYTE/TY_STRING */
+};
+static struct proc_type *ptype_tbl;
+static int               nptype, ptype_cap;
+
+static int decl_to_ty(int decl);
+
+/* Intern a procedure-type signature, returning its ptype_tbl index. A signature
+   already present returns its existing index, so structural equality is index
+   equality. */
+static int
+ptype_intern(int nparams, const int *param_ty)
+{
+    for (int i = 0; i < nptype; i++) {
+        if (ptype_tbl[i].nparams != nparams)
+            continue;
+        int same = 1;
+        for (int k = 0; k < nparams; k++)
+            if (ptype_tbl[i].param_ty[k] != param_ty[k]) {
+                same = 0;
+                break;
+            }
+        if (same)
+            return i;
+    }
+    if (nptype == ptype_cap) {
+        ptype_cap = ptype_cap ? ptype_cap * 2 : 8;
+        ptype_tbl = realloc(ptype_tbl, ptype_cap * sizeof(*ptype_tbl));
+        if (!ptype_tbl)
+            die("oom");
+    }
+    ptype_tbl[nptype].nparams = nparams;
+    for (int k = 0; k < nparams; k++)
+        ptype_tbl[nptype].param_ty[k] = param_ty[k];
+    return nptype++;
+}
+
+/* Intern the procedure type an N_PROCTYPE node spells (its N_PARAM list carries
+   scalar TY_DECL_* codes). */
+static int
+ptype_from_node(struct node *pt, int line)
+{
+    int tys[MAX_PTYPE_PARAMS], np = 0;
+
+    if (!pt)
+        die("line %d: a PROC(...) type has no signature", line);
+    for (struct node *pm = pt->a; pm; pm = pm->next) {
+        if (np >= MAX_PTYPE_PARAMS)
+            die("line %d: a PROC(...) type has too many parameters", line);
+        tys[np++] = decl_to_ty(pm->op);
+    }
+    return ptype_intern(np, tys);
+}
+
 static int rec_lookup(const char *name);
 static int rec_register_opaque(const char *name);
 static int fn_ret_ty(struct node *def);
@@ -242,6 +310,14 @@ func_register(struct node *n)
             f->param_ty[np] = TY_VECTOR;
             f->param_rec[np] = -1;
             f->param_ref[np] = 0;
+        } else if (pm->op == TY_DECL_PROC) {
+            /* a procedure value: a pointer-width code pointer. The .bmi encodes
+               it as a "proc" class carrying its scalar signature, so an exported
+               routine may take one (the canvas module's RequestFrame binds the
+               rAF callback this way). */
+            f->param_ty[np] = TY_PROC;
+            f->param_rec[np] = ptype_from_node(pm->ptype, n->line);
+            f->param_ref[np] = 0;
         } else {
             f->param_ty[np] = decl_to_ty(pm->op);
             f->param_rec[np] = -1;
@@ -324,6 +400,22 @@ func_register_import(const char *key, struct bmi_sym *s, const char *qual)
        to INT; i64 is native (a BASIC-to-BASIC routine) */
     f->ret_i32 = (s->ret == BMI_I32 || s->ret == BMI_I16);
     for (i = 0; i < s->nparam; i++) {
+        if (s->param[i] == BMI_PROCVAL) {
+            /* a procedure-value parameter: intern its scalar signature into the
+               same ptype_tbl an @name expression interns into, so a procedure
+               value of the matching signature passes the type check. */
+            int tys[MAX_PTYPE_PARAMS], k;
+            if (s->param_proc_n[i] > MAX_PTYPE_PARAMS)
+                die("imported routine '%s' has a procedure-value parameter with "
+                    "too many parameters", s->name);
+            for (k = 0; k < s->param_proc_n[i]; k++)
+                tys[k] = bmi_class_to_ty(s->param_proc[i][k]);
+            f->param_ty[i] = TY_PROC;
+            f->param_rec[i] = ptype_intern(s->param_proc_n[i], tys);
+            f->param_ref[i] = 0;
+            f->param_i32[i] = 0;
+            continue;
+        }
         f->param_ty[i] = bmi_class_to_ty(s->param[i]);
         f->param_rec[i] = (f->param_ty[i] == TY_HANDLE)
                           ? rec_register_opaque(qual
@@ -602,6 +694,18 @@ var_declare_vector(const char *name, int elem_ty, int elem_rec, int line)
     v->elem_rec = elem_rec;
     v->elem_size = (elem_ty == TY_RECORD) ? rec_tbl[elem_rec].size
                                           : elem_bytes(elem_ty);
+    place_var(v, BAS_PTR_BYTES);
+}
+
+/* Declare a procedure-value variable or parameter: its slot holds a pointer-width
+   code pointer. ty is TY_PROC and rec carries the ptype_tbl signature index, so
+   assignment and an indirect call can type-check structurally. */
+static void
+var_declare_proc(const char *name, int ptype, int line)
+{
+    struct var *v = var_new(name, line);
+    v->ty = TY_PROC;
+    v->rec = ptype;
     place_var(v, BAS_PTR_BYTES);
 }
 
@@ -1231,9 +1335,10 @@ lower_expr(struct node *n)
     case N_FIELD:
         return lower_field_read(n);
 
-    case N_CALL:
+    case N_CALL: {
         /* name(args) is a function call, or an array index if the name is a
            declared variable rather than a routine. */
+        int vi;
         if (func_lookup(n->name)) {
             struct val r = lower_call(n);
             if (r.ty < 0)
@@ -1241,7 +1346,36 @@ lower_expr(struct node *n)
                     n->line, n->name);
             return r;
         }
+        vi = var_find(n->name);
+        if (vi >= 0 && vars[vi].ty == TY_PROC)
+            die("line %d: a call through the procedure value '%s' has no value; "
+                "call it as a statement", n->line, n->name);
         return lower_index_read(n);
+    }
+
+    case N_ADDR: {
+        /* @name : the procedure value of a named PROC. It is a code pointer
+           (the routine's link symbol address), typed by the PROC's signature. */
+        struct func_ent *f = func_lookup(n->name);
+        int tys[MAX_PTYPE_PARAMS];
+        if (!f)
+            die("line %d: '@%s' names no routine", n->line, n->name);
+        if (f->is_fn)
+            die("line %d: '@%s' is an FN; only a PROC has a procedure value",
+                n->line, n->name);
+        if (f->nparams > MAX_PTYPE_PARAMS)
+            die("line %d: '@%s' has too many parameters for a procedure value",
+                n->line, n->name);
+        for (int i = 0; i < f->nparams; i++)
+            if (f->param_ty[i] != TY_INT && f->param_ty[i] != TY_FLOAT &&
+                f->param_ty[i] != TY_BYTE && f->param_ty[i] != TY_STRING)
+                die("line %d: '@%s' takes a non-scalar parameter, so it has no "
+                    "procedure value", n->line, n->name);
+            else
+                tys[i] = f->param_ty[i];
+        return (struct val){ emit_lea_sym(f->link), TY_PROC,
+                             ptype_intern(f->nparams, tys) };
+    }
 
     case N_VAR: {
         int vi = var_find(n->name);
@@ -1259,6 +1393,9 @@ lower_expr(struct node *n)
             return (struct val){ var_load_ptr(&vars[vi]), TY_HANDLE,
                                  vars[vi].rec };
         }
+        if (vars[vi].ty == TY_PROC)     /* a procedure value: its code pointer */
+            return (struct val){ var_load_ptr(&vars[vi]), TY_PROC,
+                                 vars[vi].rec };
         if (vars[vi].is_global)         /* a scalar global: load from its symbol */
             return load_scalar(emit_lea_sym(vars[vi].gsym), vars[vi].ty);
         if (vars[vi].ty == TY_FLOAT) {
@@ -1536,6 +1673,63 @@ emit_call(const char *name, int *args, int nargs)
     ins->call_void = 1;
 }
 
+/* Emit a void indirect call through the code pointer in temp `fptr` (IR_CALLI
+   with the target in operand a), used to call a procedure value. A procedure
+   type has no return, so the call is void. */
+static void
+emit_calli_void(int fptr, int *args, int nargs)
+{
+    struct ir_insn *ins;
+
+    emit_args(args, nargs);
+    ins = emit(IR_CALLI);
+    ins->dst = new_temp();
+    ins->a = fptr;
+    ins->nargs = nargs;
+    ins->call_void = 1;
+}
+
+/* Lower a call through a procedure value: `n` is an N_CALL whose name is a
+   PROC(...)-typed variable. The arguments are marshalled to the signature's
+   parameter types and the code pointer is called indirectly. */
+static void
+lower_indirect_call(struct node *n, int vi)
+{
+    struct proc_type *pt = &ptype_tbl[vars[vi].rec];
+    int args[MAX_PTYPE_PARAMS];
+    int nargs = 0, fptr;
+
+    for (struct node *a = n->a; a; a = a->next) {
+        struct val v;
+        if (nargs >= pt->nparams)
+            die("line %d: too many arguments in the call through '%s'",
+                n->line, n->name);
+        v = lower_expr(a);
+        if (pt->param_ty[nargs] == TY_FLOAT) {
+            if (v.ty == TY_STRING || v.ty == TY_PROC)
+                die("line %d: argument %d through '%s' must be a number",
+                    n->line, nargs + 1, n->name);
+            args[nargs] = to_float(v);
+        } else if (pt->param_ty[nargs] == TY_STRING) {
+            if (v.ty != TY_STRING)
+                die("line %d: argument %d through '%s' must be a STRING",
+                    n->line, nargs + 1, n->name);
+            args[nargs] = v.temp;
+        } else {                                /* INT or BYTE */
+            if (v.ty != TY_INT && v.ty != TY_BYTE)
+                die("line %d: argument %d through '%s' must be an integer",
+                    n->line, nargs + 1, n->name);
+            args[nargs] = v.temp;
+        }
+        nargs++;
+    }
+    if (nargs != pt->nparams)
+        die("line %d: too few arguments in the call through '%s'",
+            n->line, n->name);
+    fptr = var_load_ptr(&vars[vi]);
+    emit_calli_void(fptr, args, nargs);
+}
+
 /* Lower a PROC or FN call. Each argument is coerced to its parameter's type
    (an INT promotes to a FLOAT parameter; a FLOAT into an integer parameter is
    an error). The result value carries the FN's return type, or ty = -1 for a
@@ -1581,6 +1775,14 @@ lower_call(struct node *n)
                 die("line %d: argument %d of '%s' must be a vector",
                     n->line, nargs + 1, n->name);
             args[nargs] = v.temp;               /* vector handle, pointer-width */
+        } else if (f->param_ty[nargs] == TY_PROC) {
+            if (v.ty != TY_PROC)
+                die("line %d: argument %d of '%s' must be a procedure value",
+                    n->line, nargs + 1, n->name);
+            if (v.rec != f->param_rec[nargs])
+                die("line %d: argument %d of '%s' is a procedure value of a "
+                    "different signature", n->line, nargs + 1, n->name);
+            args[nargs] = v.temp;               /* code pointer, pointer-width */
         } else if (f->param_ty[nargs] == TY_FLOAT) {
             if (v.ty == TY_STRING)
                 die("line %d: argument %d of '%s' is a STRING but the parameter "
@@ -2110,10 +2312,33 @@ store_scalar(int addr, int ety, struct val v, int line, const char *what)
 
 /* ---- arrays ---- */
 
+/* Emit a range check on a fixed array's subscript: fault unless 0 <= idx < dim.
+   The single unsigned compare (idx >=u dim) catches a negative index too, since
+   a negative value is a large unsigned one. dimc is the bound, already a temp. */
+static void
+emit_bounds_check(int idx32, int dimc)
+{
+    struct ir_insn *ins;
+    int oob, lok;
+
+    ins = emit(IR_CMPGEU);
+    ins->dst = new_temp();
+    ins->a = idx32;
+    ins->b = dimc;
+    oob = ins->dst;
+
+    lok = new_label();
+    emit_bz(oob, lok);                  /* in range: skip the trap */
+    emit_call("__basic_arr_oob", NULL, 0);  /* reports and exits, no return */
+    emit_label(lok);
+}
+
 /* The address (32-bit) of array element v(indices...). The row-major linear
-   index and the byte offset are computed with 32-bit address arithmetic. */
+   index and the byte offset are computed with 32-bit address arithmetic. When
+   rcheck is set (the $CHECK BOUNDS state at the subscript), each index is range
+   checked against its declared dimension before the address is formed. */
 static int
-lower_elem_addr(struct var *v, struct node *args, int line)
+lower_elem_addr(struct var *v, struct node *args, int line, int rcheck)
 {
     struct ir_insn *ins;
     int lin = -1, k = 0, off, base, esz;
@@ -2127,6 +2352,8 @@ lower_elem_addr(struct var *v, struct node *args, int line)
         if (iv.ty != TY_INT && iv.ty != TY_BYTE)
             die("line %d: an array index must be an integer", line);
         idx32 = as_i32(iv);
+        if (rcheck)
+            emit_bounds_check(idx32, lower_const32(v->dims[k]));
         if (lin < 0) {
             lin = idx32;
         } else {
@@ -2195,7 +2422,7 @@ lower_index_read(struct node *n)
         return load_scalar(lower_vec_elem_addr(v, n->a, n->line), v->ty);
     if (!v->is_array)
         die("line %d: '%s' is not an array", n->line, n->name);
-    return load_scalar(lower_elem_addr(v, n->a, n->line), v->ty);
+    return load_scalar(lower_elem_addr(v, n->a, n->line, n->rcheck), v->ty);
 }
 
 /* Store val into array element designated by desig (an N_CALL: name + indices).
@@ -2216,8 +2443,8 @@ lower_index_store(struct node *desig, struct val val, int line)
     }
     if (!v->is_array)
         die("line %d: '%s' is not an array", line, desig->name);
-    store_scalar(lower_elem_addr(v, desig->a, line), v->ty, val, line,
-                 desig->name);
+    store_scalar(lower_elem_addr(v, desig->a, line, desig->rcheck), v->ty, val,
+                 line, desig->name);
 }
 
 /* ---- records ---- */
@@ -2260,7 +2487,7 @@ lower_record_desig(struct node *d, int *rec_out)
             die("line %d: '%s' is not a record collection", d->line, d->name);
         *rec_out = v->elem_rec;
         return v->is_vector ? lower_vec_elem_addr(v, d->a, d->line)
-                            : lower_elem_addr(v, d->a, d->line);
+                            : lower_elem_addr(v, d->a, d->line, d->rcheck);
     }
     die("line %d: expected a record", d->line);
     return 0;
@@ -2436,6 +2663,16 @@ store_var(int vi, struct val v, int line)
             die("line %d: cannot mix STRING and a number in an assignment "
                 "to '%s'", line, vars[vi].name);
         var_store_ptr(&vars[vi], v.temp);   /* pointer-width handle */
+        return;
+    }
+    if (vars[vi].ty == TY_PROC || v.ty == TY_PROC) {
+        if (vars[vi].ty != TY_PROC || v.ty != TY_PROC)
+            die("line %d: '%s' mixes a procedure value with another type",
+                line, vars[vi].name);
+        if (v.rec != vars[vi].rec)
+            die("line %d: '%s' takes a procedure value of a different signature",
+                line, vars[vi].name);
+        var_store_ptr(&vars[vi], v.temp);   /* pointer-width code pointer */
         return;
     }
     if (vars[vi].is_global) {    /* a numeric global: coerce then store to its symbol */
@@ -2958,6 +3195,9 @@ lower_stmt(struct node *n)
             } else {
                 var_declare_record(n->name, ri, 0, n->line);
             }
+        } else if (n->op == TY_DECL_PROC) {     /* a procedure-value variable */
+            var_declare_proc(n->name, ptype_from_node(n->ptype, n->line),
+                             n->line);
         } else if (n->a) {                      /* bounds present: an array */
             int dims[MAX_DIMS], nd = 0;
             for (struct node *b = n->a; b; b = b->next) {
@@ -3002,7 +3242,7 @@ lower_stmt(struct node *n)
                 int rec, src, dst, cp[3];
                 dst = tv->is_vector
                       ? lower_vec_elem_addr(tv, n->b->a, n->line)
-                      : lower_elem_addr(tv, n->b->a, n->line);
+                      : lower_elem_addr(tv, n->b->a, n->line, n->b->rcheck);
                 src = lower_record_desig(n->a, &rec);
                 if (rec != tv->elem_rec)
                     die("line %d: record assignment type mismatch", n->line);
@@ -3059,9 +3299,19 @@ lower_stmt(struct node *n)
         lower_control(n);
         break;
 
-    case N_CALL:
-        lower_call(n);                  /* an FN result in this position is dropped */
+    case N_CALL: {
+        /* a routine call, or an indirect call through a procedure value when the
+           name is a PROC(...)-typed variable rather than a routine */
+        int vi;
+        if (func_lookup(n->name)) {
+            lower_call(n);              /* an FN result in this position is dropped */
+        } else if ((vi = var_find(n->name)) >= 0 && vars[vi].ty == TY_PROC) {
+            lower_indirect_call(n, vi);
+        } else {
+            lower_call(n);              /* reports the undefined routine */
+        }
         break;
+    }
 
     case N_RETURN: {
         struct ir_insn *ins;
@@ -3326,6 +3576,11 @@ lower_user_func(struct node *def)
                 ety = decl_to_ty(pm->velem);
             }
             var_declare_vector(pm->name, ety, erec, def->line);
+        } else if (pm->op == TY_DECL_PROC) {
+            /* a procedure-value parameter: its slot holds the code pointer the
+               caller passes (a pointer-width integer register, class 0) */
+            var_declare_proc(pm->name, ptype_from_node(pm->ptype, def->line),
+                             def->line);
         } else {
             int ty = decl_to_ty(pm->op);
             var_declare(pm->name, ty, def->line);

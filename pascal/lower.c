@@ -5587,6 +5587,21 @@ user_call:
             if (is_strlike_type_name(callee->decl->sval))
                 return emit_str_new_call(call_name, args, nargs);
         }
+        /* A procedure whose body is not in this compilation resolves to a real
+           void callee and becomes a WASM import: an `external` C routine, or a
+           procedure imported from a unit (its decl is the unit's .ppm forward,
+           which resolve_overload returns only when no local definition exists).
+           Such a call must not capture a result: a result-capturing call is
+           harmless on a register target (the unused result sits in a0) but
+           invalid on WASM, where the void import leaves nothing on the stack
+           for the result's local.set.  A locally-defined procedure resolves to
+           its non-forward definition and keeps the result-capturing form, so
+           its IR temp numbering is unchanged. */
+        if (callee && callee->decl && callee->decl->kind == N_PROCDECL &&
+            (callee->decl->is_external || callee->decl->is_forward)) {
+            emit_call(call_name, args, nargs);
+            return 0;
+        }
         return emit_call_ret(call_name, args, nargs);
     }
 }

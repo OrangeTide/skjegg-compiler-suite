@@ -102,14 +102,33 @@
     <select id="language" title="Pick a language"></select>
   </label>
   <div class="spacer"></div>
-  <label class="sel">sample
-    <select id="samples" title="Load a sample"></select>
+  <label class="sel">file
+    <select id="fileMenu" title="File actions">
+      <option value="" selected>File&hellip;</option>
+      <option value="new">New</option>
+      <option value="save">Save</option>
+      <option value="saveas">Save As&hellip;</option>
+      <option value="rename">Rename&hellip;</option>
+      <option value="delete">Delete</option>
+    </select>
   </label>
-  <label class="sel" id="bundleLabel" style="display:none">files
-    <select id="bundle" title="View a bundled file (read-only)"></select>
+  <label class="sel">open
+    <select id="files" title="Open one of your files, or view a reference file read-only"></select>
+  </label>
+  <label class="sel">sample
+    <select id="samples" title="Load a sample into the current file"></select>
+  </label>
+  <label class="sel">help
+    <select id="help" title="Open a reference manual in a new tab"></select>
+  </label>
+  <label class="sel">project
+    <select id="project" title="Build a multi-file project, e.g. the compiler itself"></select>
   </label>
   <button id="compileBtn" class="primary" disabled>Compile</button>
+  <button id="buildProjectBtn" disabled style="display:none" title="Compile every source in the project and link them">Build project</button>
   <button id="runBtn" disabled>Run</button>
+  <button id="runTabBtn" disabled title="Run in a new tab you can close to stop it">Run in new tab &#8599;</button>
+  <button id="downloadBtn" disabled style="display:none" title="Download the built .wasm">Download</button>
   <button id="clearBtn">Clear console</button>
 </header>
 <main>
@@ -143,6 +162,8 @@
     scheme: {
       label: "TinScheme", ext: "scm", compiler: "skj-sc.wasm", tool: "skj-sc",
       link: false, runtime: [],
+      docs: [{ title: "TinScheme language specification",
+               href: "../languages/tinscheme.html" }],
       note: "A TinScheme program prints with display/newline; its final value " +
             "is also the exit code.",
       samples: {
@@ -165,6 +186,11 @@
       link: true,
       runtime: [{ url: "rt/pascal_rt.o", name: "pascal_rt.o" },
                 { url: "rt/wasi_file.o", name: "wasi_file.o" }],
+      // The canvas unit: staged into the compiler memfs so `uses canvas`
+      // resolves, and linked (the linker pulls its members only when drawing is
+      // used, so a non-canvas program is unaffected).
+      units: [{ url: "rt/canvas.a.gz", name: "canvas.a" }],
+      docs: [{ title: "Pascal language", href: "../languages/pascal.html" }],
       note: "",
       samples: {
         "Hello": "program hello;\nbegin\n  writeln('Hello from Pascal!');\nend.\n",
@@ -176,7 +202,36 @@
           "    if (i mod 15) = 0 then writeln('FizzBuzz')\n" +
           "    else if (i mod 3) = 0 then writeln('Fizz')\n" +
           "    else if (i mod 5) = 0 then writeln('Buzz')\n" +
-          "    else writeln(i);\n  end;\nend.\n"
+          "    else writeln(i);\n  end;\nend.\n",
+        "Canvas: 2D context": "{ Draw with the canvas unit, a web-Canvas-2D-style\n" +
+          "  surface, and animate with RequestFrame (requestAnimationFrame).\n" +
+          "  Run in new tab to see it. }\n" +
+          "program canvasdemo;\n" +
+          "uses canvas;\n" +
+          "var bx, bdir: Integer;\n" +
+          "procedure Draw(t: Double);\n" +
+          "begin\n" +
+          "  FillStyle(12, 14, 22, 255);\n" +
+          "  FillRect(0, 0, Width, Height);\n" +
+          "  FillStyle(220, 80, 60, 255);\n" +
+          "  FillRect(24, 24, 70, 50);\n" +
+          "  StrokeStyle(90, 200, 255, 255);\n" +
+          "  BeginPath;\n" +
+          "  MoveTo(150, 30); LineTo(210, 40); LineTo(170, 95); ClosePath;\n" +
+          "  Stroke;\n" +
+          "  FillStyle(250, 210, 70, 255);\n" +
+          "  BeginPath;\n" +
+          "  Arc(bx, 140, 14, 0, 6.2832);\n" +
+          "  Fill;\n" +
+          "  bx := bx + bdir;\n" +
+          "  if (bx < 20) or (bx > Width - 20) then bdir := -bdir;\n" +
+          "  RequestFrame(@Draw);\n" +
+          "end;\n" +
+          "begin\n" +
+          "  bx := 40; bdir := 2;\n" +
+          "  Screen(240, 180);\n" +
+          "  RequestFrame(@Draw);\n" +
+          "end.\n"
       }
     },
     basic: {
@@ -186,6 +241,12 @@
         { url: "rt/basic_rt.o", name: "basic_rt.o" },
         { url: "rt/arena_wasm.o", name: "arena_wasm.o" }
       ],
+      // The canvas module: staged into the compiler memfs under its own name so
+      // `IMPORT Canvas` resolves, and linked (the linker pulls its members only
+      // when drawing is used, so a non-canvas program is unaffected).
+      units: [{ url: "rt/basic-canvas.a.gz", name: "Canvas.a" }],
+      docs: [{ title: "BASIC language", href: "../languages/basic.html" },
+             { title: "BASIC modules", href: "../languages/basic-modules.html" }],
       note: "",
       samples: {
         "Hello": 'PRINT "Hello from BASIC!"\n',
@@ -194,7 +255,152 @@
           '  IF i MOD 15 = 0 THEN\n    PRINT "FizzBuzz"\n' +
           '  ELSEIF i MOD 3 = 0 THEN\n    PRINT "Fizz"\n' +
           '  ELSEIF i MOD 5 = 0 THEN\n    PRINT "Buzz"\n' +
-          "  ELSE\n    PRINT i\n  ENDIF\nNEXT\n"
+          "  ELSE\n    PRINT i\n  ENDIF\nNEXT\n",
+        "Binary heap":
+          "REM heap: a binary min-heap used as a priority queue.\n" +
+          "REM\n" +
+          "REM The heap lives in a 1-based array: the children of node i are at 2*i and\n" +
+          "REM 2*i+1, and the parent of i is at i DIV 2. The smallest key is always at the\n" +
+          "REM root, heap(1). Push sifts a new key up toward the root; PopMin removes the\n" +
+          "REM root, moves the last key into its place, and sifts it down. Build takes an\n" +
+          "REM already-filled array and heapifies it bottom up, which is cheaper than\n" +
+          "REM pushing the keys one at a time.\n" +
+          "REM\n" +
+          "REM The heap storage and the key count (num) are module-scope globals so the routines can\n" +
+          "REM share them without passing the array around. The program fills the heap,\n" +
+          "REM heapifies it, then pops every key, which prints them in ascending order.\n" +
+          "\n" +
+          "DIM heap(64) AS INT      REM heap(1..num); slot 0 is unused\n" +
+          "DIM num AS INT\n" +
+          "\n" +
+          "REM Exchange two heap slots.\n" +
+          "PROC Exchange(i AS INT, j AS INT)\n" +
+          "  DIM t AS INT\n" +
+          "  t = heap(i)\n" +
+          "  heap(i) = heap(j)\n" +
+          "  heap(j) = t\n" +
+          "ENDPROC\n" +
+          "\n" +
+          "REM Move the key at i up while it is smaller than its parent.\n" +
+          "PROC SiftUp(i AS INT)\n" +
+          "  DIM p AS INT\n" +
+          "  WHILE i > 1\n" +
+          "    p = i DIV 2\n" +
+          "    IF heap(p) <= heap(i) THEN EXIT WHILE\n" +
+          "    Exchange(p, i)\n" +
+          "    i = p\n" +
+          "  ENDWHILE\n" +
+          "ENDPROC\n" +
+          "\n" +
+          "REM Move the key at i down while a child is smaller.\n" +
+          "PROC SiftDown(i AS INT)\n" +
+          "  DIM c AS INT\n" +
+          "  WHILE 1 = 1\n" +
+          "    c = i * 2\n" +
+          "    IF c > num THEN EXIT WHILE\n" +
+          "    REM pick the smaller of the two children\n" +
+          "    IF c + 1 <= num THEN\n" +
+          "      IF heap(c + 1) < heap(c) THEN\n" +
+          "        c = c + 1\n" +
+          "      ENDIF\n" +
+          "    ENDIF\n" +
+          "    IF heap(i) <= heap(c) THEN EXIT WHILE\n" +
+          "    Exchange(i, c)\n" +
+          "    i = c\n" +
+          "  ENDWHILE\n" +
+          "ENDPROC\n" +
+          "\n" +
+          "REM Add one key to the heap.\n" +
+          "PROC Push(v AS INT)\n" +
+          "  num = num + 1\n" +
+          "  heap(num) = v\n" +
+          "  SiftUp(num)\n" +
+          "ENDPROC\n" +
+          "\n" +
+          "REM Turn the unordered keys in heap(1..num) into a heap, bottom up.\n" +
+          "PROC Build()\n" +
+          "  DIM i AS INT\n" +
+          "  FOR i = num DIV 2 TO 1 STEP -1\n" +
+          "    SiftDown(i)\n" +
+          "  NEXT\n" +
+          "ENDPROC\n" +
+          "\n" +
+          "REM Remove and return the smallest key. The caller must not pop an empty heap.\n" +
+          "FN PopMin() AS INT\n" +
+          "  DIM r AS INT\n" +
+          "  r = heap(1)\n" +
+          "  heap(1) = heap(num)\n" +
+          "  num = num - 1\n" +
+          "  SiftDown(1)\n" +
+          "  RETURN r\n" +
+          "ENDFN\n" +
+          "\n" +
+          "REM ---- driver ----\n" +
+          "\n" +
+          "DIM i AS INT\n" +
+          "DIM keys(11) AS INT      REM keys(1..10); DIM bound N gives indices 0..N-1\n" +
+          "\n" +
+          "REM Seed the array with an unsorted set, then heapify it in one pass.\n" +
+          "keys(1) = 23\n" +
+          "keys(2) = 1\n" +
+          "keys(3) = 17\n" +
+          "keys(4) = 42\n" +
+          "keys(5) = 5\n" +
+          "keys(6) = 9\n" +
+          "keys(7) = 13\n" +
+          "keys(8) = 2\n" +
+          "keys(9) = 31\n" +
+          "keys(10) = 8\n" +
+          "\n" +
+          "num = 10\n" +
+          "FOR i = 1 TO num\n" +
+          "  heap(i) = keys(i)\n" +
+          "NEXT\n" +
+          "Build()\n" +
+          "\n" +
+          "PRINT \"root after Build: \"; heap(1)\n" +
+          "\n" +
+          "REM Push a couple more keys through the incremental path.\n" +
+          "Push(0)\n" +
+          "Push(20)\n" +
+          "\n" +
+          "PRINT \"drained in order:\"\n" +
+          "WHILE num > 0\n" +
+          "  PRINT PopMin()\n" +
+          "ENDWHILE\n" +
+          "END\n",
+        "Canvas: 2D context":
+          "REM Draw with the Canvas module, a web-Canvas-2D-style surface, and\n" +
+          "REM animate with RequestFrame (requestAnimationFrame). Run in new tab\n" +
+          "REM to see it.\n" +
+          "IMPORT Canvas\n" +
+          "DIM bx AS INT\n" +
+          "DIM bdir AS INT\n" +
+          "PROC Draw(t AS FLOAT)\n" +
+          "  Canvas.FillStyle(12, 14, 22, 255)\n" +
+          "  Canvas.FillRect(0, 0, Canvas.Width(), Canvas.Height())\n" +
+          "  Canvas.FillStyle(220, 80, 60, 255)\n" +
+          "  Canvas.FillRect(24, 24, 70, 50)\n" +
+          "  Canvas.StrokeStyle(90, 200, 255, 255)\n" +
+          "  Canvas.BeginPath()\n" +
+          "  Canvas.MoveTo(150, 30)\n" +
+          "  Canvas.LineTo(210, 40)\n" +
+          "  Canvas.LineTo(170, 95)\n" +
+          "  Canvas.ClosePath()\n" +
+          "  Canvas.Stroke()\n" +
+          "  Canvas.FillStyle(250, 210, 70, 255)\n" +
+          "  Canvas.BeginPath()\n" +
+          "  Canvas.Arc(bx, 140, 14, 0, 6.2832)\n" +
+          "  Canvas.Fill()\n" +
+          "  bx = bx + bdir\n" +
+          "  IF bx < 20 THEN bdir = 2\n" +
+          "  IF bx > Canvas.Width() - 20 THEN bdir = -2\n" +
+          "  Canvas.RequestFrame(@Draw)\n" +
+          "ENDPROC\n" +
+          "bx = 40\n" +
+          "bdir = 2\n" +
+          "Canvas.Screen(240, 180)\n" +
+          "Canvas.RequestFrame(@Draw)\n"
       }
     },
     moo: {
@@ -206,6 +412,7 @@
         { url: "rt/host_stub.o", name: "host_stub.o" },
         { url: "rt/arena_wasm.o", name: "arena_wasm.o" }
       ],
+      docs: [],       // no published MooScript manual yet
       note: "A MooScript program reports its result as the exit code (watch the " +
             "'exited with code' line).",
       samples: {
@@ -226,9 +433,11 @@
       // (printf reaches stdout through it)
       archive: "rt/c.a.gz",
       runtime: [],
+      docs: [{ title: "C language reference (skj-cc)", href: "../languages/c.html" }],
       note: "C compiles to a WebAssembly object, linked against the bundled libc " +
             "(printf and friends reach the console). The headers come from the " +
-            "file bundle; pick one in the 'files' menu to view it read-only.",
+            "file bundle; pick one under 'reference' in the open menu to view it " +
+            "read-only.",
       samples: {
         "Hello": '#include <stdio.h>\n\nint main(void) {\n' +
           '    printf("Hello from C!\\n");\n    return 0;\n}\n',
@@ -241,11 +450,147 @@
           '        if (i % 15 == 0) printf("FizzBuzz\\n");\n' +
           '        else if (i % 3 == 0) printf("Fizz\\n");\n' +
           '        else if (i % 5 == 0) printf("Buzz\\n");\n' +
-          '        else printf("%d\\n", i);\n    }\n    return 0;\n}\n'
+          '        else printf("%d\\n", i);\n    }\n    return 0;\n}\n',
+        "Canvas: Mandelbrot":
+          "#include <skjcanvas.h>\n" +
+          "#define W 320\n" +
+          "#define H 240\n" +
+          "static unsigned fb[W*H];\n" +
+          "int main(void) {\n" +
+          "    for (int py = 0; py < H; py++) {\n" +
+          "        for (int px = 0; px < W; px++) {\n" +
+          "            double x0 = (px / (double)W) * 3.5 - 2.5;\n" +
+          "            double y0 = (py / (double)H) * 2.0 - 1.0;\n" +
+          "            double x = 0, y = 0;\n" +
+          "            int i = 0;\n" +
+          "            while (x*x + y*y <= 4.0 && i < 100) {\n" +
+          "                double xt = x*x - y*y + x0;\n" +
+          "                y = 2*x*y + y0; x = xt; i++;\n" +
+          "            }\n" +
+          "            unsigned r, g, b;\n" +
+          "            if (i >= 100) { r = g = b = 0; }\n" +
+          "            else { r = (unsigned)(i*9 % 256); g = (unsigned)(i*13 % 256); b = (unsigned)(80 + i*5 % 176); }\n" +
+          "            fb[py*W + px] = skj_rgba(r, g, b, 255);\n" +
+          "        }\n" +
+          "    }\n" +
+          "    skj_present(fb, W, H);\n" +
+          "    return 0;\n" +
+          "}\n",
+        "Canvas: bouncing box":
+          "#include <skjcanvas.h>\n" +
+          "#define W 240\n" +
+          "#define H 180\n" +
+          "static unsigned fb[W*H];\n" +
+          "static int x=10,y=10,dx=2,dy=2,frames=0,stopped=0;\n" +
+          "static void clear(unsigned c){ for(int i=0;i<W*H;i++) fb[i]=c; }\n" +
+          "int main(void){ clear(skj_rgba(10,12,20,255)); return 0; }\n" +
+          "int skj_frame(double t){\n" +
+          "    (void)t;\n" +
+          "    SkjEvent e;\n" +
+          "    while (skj_poll_event(&e)) { if (e.type==SKJ_EV_KEY_DOWN) { stopped=1; } }\n" +
+          "    if (stopped) return 0;\n" +
+          "    x+=dx; y+=dy;\n" +
+          "    if(x<0){x=0;dx=-dx;} if(x+16>W){x=W-16;dx=-dx;}\n" +
+          "    if(y<0){y=0;dy=-dy;} if(y+16>H){y=H-16;dy=-dy;}\n" +
+          "    clear(skj_rgba(10,12,20,255));\n" +
+          "    for(int j=0;j<16;j++) for(int i=0;i<16;i++) fb[(y+j)*W+(x+i)]=skj_rgba(90,200,255,255);\n" +
+          "    skj_present(fb,W,H);\n" +
+          "    frames++;\n" +
+          "    return 1;\n" +
+          "}\n",
+        "Canvas: shapes (skjgfx)":
+          "#include <skjcanvas.h>\n" +
+          "#include <skjgfx.h>\n" +
+          "/* Draw with the shared software framebuffer: clear, rect, line,\n" +
+          "   circle, fill.  <skjgfx.h> is the same library behind every\n" +
+          "   language's canvas surface; a C program just links it from libc. */\n" +
+          "#define W 240\n" +
+          "#define H 180\n" +
+          "static unsigned fb[W*H];\n" +
+          "static SkjGfx g;\n" +
+          "static int cx=40, dir=2;\n" +
+          "int main(void){ skj_gfx_init(&g, fb, W, H); return 0; }\n" +
+          "int skj_frame(double t){\n" +
+          "    SkjEvent e;\n" +
+          "    (void)t;\n" +
+          "    while (skj_poll_event(&e)) { if (e.type==SKJ_EV_KEY_DOWN) return 0; }\n" +
+          "    skj_gfx_clear(&g, skj_gfx_rgb(12,14,22));\n" +
+          "    skj_gfx_rect(&g, 2, 2, W-4, H-4, skj_gfx_rgb(60,70,90));\n" +
+          "    skj_gfx_line(&g, 0, H/2, W-1, H/2, skj_gfx_rgb(40,48,64));\n" +
+          "    skj_gfx_fill_rect(&g, 20, 30, 50, 40, skj_gfx_rgb(220,80,60));\n" +
+          "    skj_gfx_circle(&g, 170, 60, 30, skj_gfx_rgb(90,200,255));\n" +
+          "    skj_gfx_fill_circle(&g, cx, 130, 16, skj_gfx_rgb(250,210,70));\n" +
+          "    cx += dir;\n" +
+          "    if (cx < 20 || cx > W-20) dir = -dir;\n" +
+          "    skj_present(fb, W, H);\n" +
+          "    return 1;\n" +
+          "}\n",
+        "Canvas: 2D context (requestAnimationFrame)":
+          "#include <canvas2d.h>\n" +
+          "/* A web-Canvas-2D-style surface: set a fill color, draw rects and\n" +
+          "   paths, and animate with requestAnimationFrame.  The engine owns the\n" +
+          "   framebuffer and the frame export; every playground language will bind\n" +
+          "   its canvas module to this same engine. */\n" +
+          "#define requestAnimationFrame c2d_request_frame\n" +
+          "static int bx = 20, bdir = 2;\n" +
+          "static void frame(double t){\n" +
+          "    (void)t;\n" +
+          "    /* clear the background */\n" +
+          "    c2d_fill_style(12, 14, 22, 255);\n" +
+          "    c2d_fill_rect(0, 0, c2d_width(), c2d_height());\n" +
+          "    /* a filled red rectangle */\n" +
+          "    c2d_fill_style(220, 80, 60, 255);\n" +
+          "    c2d_fill_rect(24, 24, 70, 50);\n" +
+          "    /* a stroked blue triangle, drawn with the path API */\n" +
+          "    c2d_stroke_style(90, 200, 255, 255);\n" +
+          "    c2d_begin_path();\n" +
+          "    c2d_move_to(150, 30);\n" +
+          "    c2d_line_to(210, 40);\n" +
+          "    c2d_line_to(170, 95);\n" +
+          "    c2d_close_path();\n" +
+          "    c2d_stroke();\n" +
+          "    /* a filled circle (an arc path) that slides back and forth */\n" +
+          "    c2d_fill_style(250, 210, 70, 255);\n" +
+          "    c2d_begin_path();\n" +
+          "    c2d_arc(bx, 140, 14, 0, 6.2832);\n" +
+          "    c2d_fill();\n" +
+          "    bx += bdir;\n" +
+          "    if (bx < 20 || bx > c2d_width() - 20) bdir = -bdir;\n" +
+          "    requestAnimationFrame(frame);\n" +
+          "}\n" +
+          "int main(void){\n" +
+          "    c2d_screen(240, 180);\n" +
+          "    requestAnimationFrame(frame);\n" +
+          "    return 0;\n" +
+          "}\n"
       }
     }
   };
   var LANG_ORDER = ["scheme", "pascal", "basic", "moo", "c"];
+
+  // Multi-file projects: a named set of sources the page compiles and links in
+  // the browser. The sources come from a gzipped bundle (same JSON shape as a
+  // file bundle, with unit:true marking the .c files to compile); the units are
+  // derived from the bundle, so the Makefile's source list stays the one source
+  // of truth. The one built-in project rebuilds the C compiler from its own
+  // sources, the headless-tested "compile the compiler" path.
+  var PROJECTS = {
+    "selfhost-cc": {
+      label: "Self-host: skj-cc",
+      compiler: "skj-cc.wasm", tool: "skj-cc",
+      bundle: "bundle/selfhost-cc.json.gz",
+      cflags: ["-DCC_WASM", "-Ibuild", "-Iir", "-Ibackend", "-Iwasm",
+               "-Iinclude", "-Ilibc", "-Iruntime", "-Icc", "-Icpp"],
+      out: "skj-cc.wasm",
+      // after the build, run the fresh compiler on this snippet as a self-test
+      testSource: "#include <stdio.h>\nint main(void){ return 0; }\n",
+      testArgs: ["-Iinclude"],
+      note: "Rebuilds the C compiler (skj-cc) from its own sources in your " +
+            "browser: compile every translation unit, then link. A few seconds " +
+            "and about 3 MB of output."
+    }
+  };
+  var PROJECT_ORDER = ["selfhost-cc"];
 
   var ed = document.getElementById("editor");
   var hl = document.getElementById("hl");
@@ -254,22 +599,35 @@
   var status = document.getElementById("status");
   var compileBtn = document.getElementById("compileBtn");
   var runBtn = document.getElementById("runBtn");
+  var runTabBtn = document.getElementById("runTabBtn");
+  var downloadBtn = document.getElementById("downloadBtn");
   var clearBtn = document.getElementById("clearBtn");
+  var projectSel = document.getElementById("project");
+  var buildProjectBtn = document.getElementById("buildProjectBtn");
   var samples = document.getElementById("samples");
-  var bundleSel = document.getElementById("bundle");
-  var bundleLabel = document.getElementById("bundleLabel");
+  var helpSel = document.getElementById("help");
+  var filesSel = document.getElementById("files");
+  var fileMenu = document.getElementById("fileMenu");
   var langSel = document.getElementById("language");
   var srcLabel = document.getElementById("srcLabel");
 
   var DEFAULT_LANG = "pascal";
   var curLang = DEFAULT_LANG;
+  var curFile = null;         // name of the open file for curLang (with extension)
   var lastModule = null;      // ArrayBuffer of the last runnable module
   var compilerReady = false;
   var busy = false;
   var bundleCache = {};       // url -> { map: {path:content}, files: [{path,...}] }
+  var unitCache = {};         // url -> Uint8Array (the gunzipped unit archive)
+  var pendingUnits = [];      // units staged for the current compile, reused at link
   var curBundle = null;       // the loaded bundle for curLang (or null)
-  var viewing = false;        // showing a bundled file read-only
+  var viewing = false;        // showing a reference (bundled) file read-only
   var savedSource = null;     // the user's source while viewing a file
+  var projActive = false;     // a multi-file project build is in progress
+  var projPhase = "";         // "", "compile", "link", or "selftest"
+  var projCfg = null;         // the project being built
+  var projFiles = null;       // its bundle files, path -> content
+  var builtModule = null;     // the project's output bytes (for Download)
 
   var compiler = new Worker("compiler-worker.js");
   var linker = new Worker("link-worker.js");
@@ -319,27 +677,99 @@
     out.scrollTop = out.scrollHeight;
   }
 
-  // ---- persistence (per language) ----
-  function persist() {
-    try { localStorage.setItem("skjegg-pg-" + curLang, ed.value); } catch (e) {}
+  // ---- named-file persistence (per language, in localStorage) ----
+  // Keys: skjegg-pg-files:<lang>      JSON array of file names (the index)
+  //       skjegg-pg-doc:<lang>:<name> the file content
+  //       skjegg-pg-open:<lang>       the name of the open file
+  //       skjegg-pg-<lang>            legacy single buffer (migrated on first load)
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function lsDel(k) { try { localStorage.removeItem(k); } catch (e) {} }
+
+  function fileList(lang) {
+    var raw = lsGet("skjegg-pg-files:" + lang);
+    if (raw) { try { var a = JSON.parse(raw); if (Array.isArray(a)) return a; } catch (e) {} }
+    return [];
   }
-  function restore(lang) {
-    try {
-      var v = localStorage.getItem("skjegg-pg-" + lang);
-      if (v != null) return v;
-    } catch (e) {}
-    return null;
+  function setFileList(lang, arr) {
+    lsSet("skjegg-pg-files:" + lang, JSON.stringify(arr));
+  }
+  function docKey(lang, name) { return "skjegg-pg-doc:" + lang + ":" + name; }
+  function readDoc(lang, name) { return lsGet(docKey(lang, name)); }
+  function writeDoc(lang, name, content) { lsSet(docKey(lang, name), content); }
+
+  // Save the editor into the open file. A viewed reference file is never saved.
+  function persist() {
+    if (viewing || !curFile) return;
+    writeDoc(curLang, curFile, ed.value);
   }
 
-  function invalidate() { lastModule = null; runBtn.disabled = true; }
+  // Ensure a language has at least one file, migrating any legacy buffer, and
+  // return { list, open }: the file index and the name to open.
+  function ensureFiles(lang) {
+    var list = fileList(lang);
+    var ext = LANGS[lang].ext;
+    if (list.length === 0) {
+      var scratch = "scratch." + ext;
+      var legacy = lsGet("skjegg-pg-" + lang);
+      var content = legacy != null
+                  ? legacy
+                  : LANGS[lang].samples[Object.keys(LANGS[lang].samples)[0]];
+      writeDoc(lang, scratch, content);
+      list = [scratch];
+      setFileList(lang, list);
+      if (legacy != null) lsDel("skjegg-pg-" + lang);
+    }
+    var open = lsGet("skjegg-pg-open:" + lang);
+    if (!open || list.indexOf(open) < 0) open = list[0];
+    return { list: list, open: open };
+  }
+
+  // Make name unique within the language's index (append -2, -3, ... before ext).
+  function uniqueName(lang, name) {
+    var list = fileList(lang);
+    if (list.indexOf(name) < 0) return name;
+    var dot = name.lastIndexOf("."), base = dot > 0 ? name.slice(0, dot) : name;
+    var ext = dot > 0 ? name.slice(dot) : "";
+    for (var i = 2; ; i++)
+      if (list.indexOf(base + "-" + i + ext) < 0) return base + "-" + i + ext;
+  }
+
+  // Add .<ext> if the user left the extension off a new name.
+  function withExt(lang, name) {
+    var ext = "." + LANGS[lang].ext;
+    name = name.trim();
+    if (!name) return "";
+    return name.indexOf(".") < 0 ? name + ext : name;
+  }
+
+  function openFile(name) {
+    exitView();
+    persist();
+    curFile = name;
+    lsSet("skjegg-pg-open:" + curLang, name);
+    var c = readDoc(curLang, name);
+    ed.value = c != null ? c : "";
+    srcLabel.textContent = name;
+    refreshEditor(); invalidate();
+    refreshFileMenus();
+  }
+
+  function invalidate() {
+    lastModule = null; runBtn.disabled = true; runTabBtn.disabled = true;
+  }
 
   function setBusy(b) {
     busy = b;
     compileBtn.disabled = b || !compilerReady || viewing;
     runBtn.disabled = b || !lastModule;
+    runTabBtn.disabled = b || !lastModule;
     samples.disabled = b;
-    bundleSel.disabled = b;
+    filesSel.disabled = b;
+    fileMenu.disabled = b;
     langSel.disabled = b;
+    projectSel.disabled = b;
+    buildProjectBtn.disabled = b || !projectSel.value;
   }
 
   // ---- file bundles (headers the compiler reads, viewable in the editor) ----
@@ -359,34 +789,88 @@
     });
   }
 
+  // ---- language units (precompiled .a archives staged for the compiler and
+  // the linker, e.g. the Pascal canvas unit).  Served gzipped; gunzipped once
+  // here and reused for both the compile memfs and the link runtime. ----
+  function ensureUnits(lang) {
+    var units = lang.units || [];
+    return Promise.all(units.map(function (u) {
+      if (unitCache[u.url])
+        return Promise.resolve({ name: u.name, bytes: unitCache[u.url] });
+      return fetch(u.url).then(function (r) {
+        if (!r.ok) throw new Error(u.url + ": HTTP " + r.status);
+        return r.arrayBuffer();
+      }).then(function (buf) {
+        var ds = new DecompressionStream("gzip");
+        var s = new Blob([buf]).stream().pipeThrough(ds);
+        return new Response(s).arrayBuffer();
+      }).then(function (ab) {
+        var bytes = new Uint8Array(ab);
+        unitCache[u.url] = bytes;
+        return { name: u.name, bytes: bytes };
+      });
+    }));
+  }
+
   // ---- workers ----
   compiler.onmessage = function (ev) {
     var m = ev.data;
+    if (m.type === "project-progress") {
+      status.textContent = "compiling " + m.unit +
+        " (" + (m.done + 1) + "/" + m.total + ")";
+      return;
+    }
+    if (m.type === "project-compiled") {
+      log("Compiled " + m.total + " objects; linking the project…", "log-info");
+      status.textContent = "linking project…";
+      projPhase = "link";
+      linker.postMessage({
+        type: "link", linkerUrl: "skj-ld.wasm", toolName: "skj-ld",
+        objects: m.objects, outName: projCfg.out, runtime: [], archive: null
+      });
+      return;
+    }
     if (m.type === "ready") {
       compilerReady = true; compileBtn.disabled = false;
       status.textContent = "ready - edit, then Compile";
     } else if (m.type === "compiled") {
+      if (projPhase === "selftest") {
+        log("Self-test: the built compiler compiled a program to " +
+            m.bytes.byteLength + " bytes. It works.", "log-ok");
+        finishProject();
+        return;
+      }
       if (m.stderr) log(m.stderr, "log-info");
       if (m.link) {
         // relocatable object: link it against the runtime next
         var lang = LANGS[curLang];
         log("Compiled " + m.bytes.byteLength + " bytes; linking…", "log-info");
         status.textContent = "linking…";
+        // the runtime inputs: the language's own objects plus any staged unit
+        // archives (e.g. the Pascal canvas unit), passed as inline bytes
+        var rt = lang.runtime.concat(pendingUnits.map(function (u) {
+          return { name: u.name, bytes: u.bytes };
+        }));
         log("$ skj-ld -o out.wasm out.o " + (lang.archive
               ? lang.archive.replace(/^.*\//, "").replace(/\.gz$/, "") + " (archive)"
-              : lang.runtime.map(function (r) { return r.name; }).join(" ")),
+              : rt.map(function (r) { return r.name; }).join(" ")),
             "log-info");
         linker.postMessage({
           type: "link", linkerUrl: "skj-ld.wasm", toolName: "skj-ld",
           objBytes: m.bytes, objName: "out.o", outName: "out.wasm",
-          runtime: lang.runtime, archive: lang.archive || null
+          runtime: rt, archive: lang.archive || null,
+          // export the canvas frame callback if the program defines one, so the
+          // runner tab can drive it (a no-op when absent)
+          exportsIfDefined: ["skj_frame", "skj_init"]
         }, [m.bytes]);
       } else {
         finishBuild(m.bytes);
       }
     } else if (m.type === "error") {
       log(m.stderr || "compile failed", "log-err");
-      status.textContent = "compile error"; setBusy(false);
+      status.textContent = projActive ? "project build failed" : "compile error";
+      if (projActive) resetProject();
+      setBusy(false);
     }
   };
 
@@ -394,10 +878,26 @@
     var m = ev.data;
     if (m.type === "linked") {
       if (m.stderr) log(m.stderr, "log-info");
+      if (projPhase === "link") {
+        builtModule = m.bytes;
+        log("Linked " + projCfg.out + ": " + m.bytes.byteLength + " bytes.", "log-ok");
+        enableDownload();
+        projPhase = "selftest";
+        status.textContent = "self-testing the built compiler…";
+        compiler.postMessage({
+          type: "compile", moduleBytes: builtModule.slice(0),
+          toolName: projCfg.tool, args: projCfg.testArgs, memfs: projFiles,
+          srcName: "selftest.c", source: projCfg.testSource,
+          outName: "selftest.o", link: true
+        });
+        return;
+      }
       finishBuild(m.bytes);
     } else if (m.type === "error") {
       log(m.stderr || "link failed", "log-err");
-      status.textContent = "link error"; setBusy(false);
+      status.textContent = projActive ? "project link failed" : "link error";
+      if (projActive) resetProject();
+      setBusy(false);
     }
   };
 
@@ -405,12 +905,23 @@
     lastModule = bytes;
     log("Built " + bytes.byteLength + " bytes of WebAssembly.", "log-ok");
     runBtn.disabled = false;
+    runTabBtn.disabled = false;
     status.textContent = "built - press Run";
     setBusy(false);
   }
 
+  var hintedCanvas = false;
   runner.onmessage = function (ev) {
     var m = ev.data;
+    if (m.type === "frame" || m.type === "needs-tab") {
+      // the in-page runner has no canvas; nudge the user to the runner tab once
+      if (!hintedCanvas) {
+        hintedCanvas = true;
+        log("This program draws to a canvas. Use ‘Run in new tab’ to see it.",
+            "log-info");
+      }
+      return;
+    }
     if (m.type === "done") {
       if (m.stdout) log(m.stdout, "log-out");
       if (m.stderr) log(m.stderr, "log-info");
@@ -431,14 +942,26 @@
     var lang = LANGS[curLang];
     setBusy(true); invalidate();
     status.textContent = lang.bundle ? "loading files…" : "compiling…";
-    ensureBundle(lang).then(function (bundle) {
+    Promise.all([ensureBundle(lang), ensureUnits(lang)]).then(function (res) {
+      var bundle = res[0], units = res[1];
+      pendingUnits = units;             // reused by the link step below
       status.textContent = "compiling…";
       var argstr = (lang.args || []).join(" ");
       log("$ " + lang.tool + (argstr ? " " + argstr : "") + " -o " +
           (lang.link ? "out.o" : "out.wasm") + " source." + lang.ext, "log-info");
+      // the compiler memfs carries the bundle's files plus every unit archive
+      // (so a `uses`/`#include` resolves against the staged file)
+      var memfs = null;
+      if (bundle || units.length) {
+        memfs = {};
+        if (bundle) for (var k in bundle.map)
+          if (Object.prototype.hasOwnProperty.call(bundle.map, k))
+            memfs[k] = bundle.map[k];
+        units.forEach(function (u) { memfs[u.name] = u.bytes; });
+      }
       compiler.postMessage({
         type: "compile", compilerUrl: lang.compiler, toolName: lang.tool,
-        args: lang.args || [], memfs: bundle ? bundle.map : null,
+        args: lang.args || [], memfs: memfs,
         srcName: "source." + lang.ext, source: ed.value,
         outName: lang.link ? "out.o" : "out.wasm", link: lang.link
       });
@@ -457,6 +980,105 @@
     runner.postMessage({ type: "run", wasm: lastModule.slice(0) });
   });
 
+  // ---- run in a new tab (run.html owns its own worker; closing it stops the
+  //      program) ----
+  // The opened tab pings us when ready; we answer with the module bytes. A copy
+  // per tab is transferred, so lastModule stays intact for further runs.
+  var pendingRunTabs = [];
+  runTabBtn.addEventListener("click", function () {
+    if (!lastModule || busy) return;
+    var win = window.open("run.html", "_blank");
+    if (!win) {
+      log("The browser blocked the new tab. Allow pop-ups for this site to run " +
+          "in a tab.", "log-err");
+      return;
+    }
+    pendingRunTabs.push({ win: win, wasm: lastModule.slice(0), title: "out.wasm" });
+    log("Opened a new tab to run the program; close the tab to stop it.", "log-info");
+  });
+  window.addEventListener("message", function (ev) {
+    if (ev.origin !== location.origin) return;
+    if (!ev.data || ev.data.type !== "runtab-ready") return;
+    for (var i = 0; i < pendingRunTabs.length; i++) {
+      if (pendingRunTabs[i].win === ev.source) {
+        var p = pendingRunTabs.splice(i, 1)[0];
+        p.win.postMessage(
+          { type: "runtab-module", wasm: p.wasm, title: p.title },
+          location.origin, [p.wasm]);
+        return;
+      }
+    }
+  });
+
+  // ---- multi-file project build (e.g. compile the compiler itself) ----
+  // Fetch a gzipped source bundle, parse it, compile every unit against one
+  // shared memfs in the compiler worker, link the objects into one module, then
+  // self-test the module by compiling a snippet with it.
+  function fetchBundleGz(url) {
+    return fetch(url).then(function (r) {
+      if (!r.ok) throw new Error(url + ": HTTP " + r.status);
+      return r.arrayBuffer();
+    }).then(function (buf) {
+      var ds = new DecompressionStream("gzip");
+      var s = new Blob([buf]).stream().pipeThrough(ds);
+      return new Response(s).text();
+    }).then(function (t) { return JSON.parse(t).files || []; });
+  }
+
+  function resetProject() { projActive = false; projPhase = ""; }
+  function finishProject() {
+    projActive = false; projPhase = "";
+    status.textContent = "project built - Download or inspect the console";
+    setBusy(false);
+  }
+  function enableDownload() {
+    downloadBtn.style.display = "";
+    downloadBtn.disabled = false;
+  }
+  downloadBtn.addEventListener("click", function () {
+    if (!builtModule) return;
+    var blob = new Blob([builtModule], { type: "application/wasm" });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement("a");
+    a.href = url; a.download = (projCfg && projCfg.out) || "out.wasm";
+    document.body.appendChild(a); a.click(); document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+  });
+
+  function buildProject() {
+    var cfg = PROJECTS[projectSel.value];
+    if (!cfg || busy) return;
+    projActive = true; projCfg = cfg; projPhase = "fetch";
+    builtModule = null;
+    downloadBtn.style.display = "none"; downloadBtn.disabled = true;
+    setBusy(true); invalidate();
+    log("[project] " + cfg.label + ": fetching sources…", "log-info");
+    status.textContent = "fetching project sources…";
+    fetchBundleGz(cfg.bundle).then(function (files) {
+      projFiles = {};
+      var units = [];
+      files.forEach(function (f) {
+        projFiles[f.path] = f.content;
+        if (f.unit)
+          units.push({ src: f.path,
+                       out: "obj/" + f.path.replace(/\//g, "_").replace(/\.c$/, ".o"),
+                       args: cfg.cflags });
+      });
+      if (!units.length) throw new Error("the bundle has no compilation units");
+      log("[project] " + units.length + " translation units; compiling…", "log-info");
+      projPhase = "compile";
+      status.textContent = "compiling project…";
+      compiler.postMessage({
+        type: "compile-project", compilerUrl: cfg.compiler, toolName: cfg.tool,
+        files: projFiles, units: units, args: cfg.cflags
+      });
+    }).catch(function (e) {
+      log("[project] could not load sources: " + String(e), "log-err");
+      status.textContent = "project error"; resetProject(); setBusy(false);
+    });
+  }
+  buildProjectBtn.addEventListener("click", buildProject);
+
   clearBtn.addEventListener("click", function () { out.textContent = ""; });
 
   // ---- language + samples ----
@@ -469,63 +1091,162 @@
     });
   }
 
-  // ---- bundled-file viewer (read-only) ----
+  // ---- help: the current language's manuals, plus the manual index ----
+  function populateHelp() {
+    helpSel.innerHTML = "";
+    var head = document.createElement("option");
+    head.value = ""; head.textContent = "Help…"; helpSel.appendChild(head);
+    (LANGS[curLang].docs || []).forEach(function (d) {
+      var o = document.createElement("option");
+      o.value = d.href; o.textContent = d.title; helpSel.appendChild(o);
+    });
+    var idx = document.createElement("option");
+    idx.value = "../index.html"; idx.textContent = "All manuals…";
+    helpSel.appendChild(idx);
+  }
+  helpSel.addEventListener("change", function () {
+    var href = helpSel.value;
+    helpSel.value = "";                  // a one-shot action menu
+    if (href) window.open(href, "_blank", "noopener");
+  });
+
+  // ---- unified files menu: your saved files + reference (bundled) files ----
+  // The "open" dropdown lists the language's saved files (editable) and, below a
+  // divider, any bundled reference files, viewable read-only.
+  function refreshFileMenus() {
+    filesSel.innerHTML = "";
+    var mine = document.createElement("optgroup");
+    mine.label = "your files";
+    fileList(curLang).forEach(function (name) {
+      var o = document.createElement("option");
+      o.value = "doc:" + name; o.textContent = name;
+      if (!viewing && name === curFile) o.selected = true;
+      mine.appendChild(o);
+    });
+    filesSel.appendChild(mine);
+    if (curBundle && curBundle.files.length) {
+      var ref = document.createElement("optgroup");
+      ref.label = "reference (read-only)";
+      curBundle.files.forEach(function (f) {
+        var o = document.createElement("option");
+        o.value = "ref:" + f.path; o.textContent = f.path;
+        if (viewing && srcLabel.textContent === f.path + " (read-only)") o.selected = true;
+        ref.appendChild(o);
+      });
+      filesSel.appendChild(ref);
+    }
+  }
+
+  // Leave read-only reference view, restoring the open file.
   function exitView() {
     if (!viewing) return;
     viewing = false; ed.readOnly = false;
     if (savedSource != null) ed.value = savedSource;
     savedSource = null;
-    srcLabel.textContent = "source." + LANGS[curLang].ext;
+    srcLabel.textContent = curFile;
     refreshEditor();
     compileBtn.disabled = busy || !compilerReady;
+    refreshFileMenus();
     status.textContent = "ready";
   }
-  function populateBundleMenu(entry) {
-    bundleSel.innerHTML = "";
-    var src = document.createElement("option");
-    src.value = ""; src.textContent = "(your source)"; bundleSel.appendChild(src);
-    (entry ? entry.files : []).forEach(function (f) {
-      var o = document.createElement("option");
-      o.value = f.path; o.textContent = f.path; bundleSel.appendChild(o);
-    });
-    bundleLabel.style.display = (entry && entry.files.length) ? "" : "none";
-  }
-  bundleSel.addEventListener("change", function () {
-    var p = bundleSel.value;
-    if (!p) { exitView(); return; }
-    if (!curBundle || !(p in curBundle.map)) return;
+
+  function viewReference(path) {
+    if (!curBundle || !(path in curBundle.map)) return;
     if (!viewing) savedSource = ed.value;
     viewing = true;
-    ed.value = curBundle.map[p];
+    ed.value = curBundle.map[path];
     ed.readOnly = true;
-    srcLabel.textContent = p + " (read-only)";
+    srcLabel.textContent = path + " (read-only)";
     refreshEditor();
     runBtn.disabled = true; compileBtn.disabled = true;
-    status.textContent = "viewing a bundled file (read-only)";
+    status.textContent = "viewing a reference file (read-only)";
+  }
+
+  filesSel.addEventListener("change", function () {
+    var v = filesSel.value;
+    if (v.slice(0, 4) === "ref:") { viewReference(v.slice(4)); return; }
+    if (v.slice(0, 4) === "doc:") {
+      var name = v.slice(4);
+      if (viewing || name !== curFile) openFile(name);
+    }
   });
 
-  function loadLang(lang, seedSample) {
+  // ---- File menu actions ----
+  fileMenu.addEventListener("change", function () {
+    var action = fileMenu.value;
+    fileMenu.value = "";                 // the menu is a one-shot action list
+    if (!action || busy) return;
+    exitView();
+    if (action === "save") {
+      persist();
+      status.textContent = "saved " + curFile;
+    } else if (action === "new") {
+      var nn = withExt(curLang, promptName("New file name:", "untitled." + LANGS[curLang].ext));
+      if (!nn) return;
+      nn = uniqueName(curLang, nn);
+      persist();
+      writeDoc(curLang, nn, "");
+      setFileList(curLang, fileList(curLang).concat([nn]));
+      openFile(nn);
+      status.textContent = "new file " + nn;
+    } else if (action === "saveas") {
+      var sn = withExt(curLang, promptName("Save a copy as:", curFile));
+      if (!sn) return;
+      sn = uniqueName(curLang, sn);
+      writeDoc(curLang, sn, ed.value);
+      setFileList(curLang, fileList(curLang).concat([sn]));
+      openFile(sn);
+      status.textContent = "saved as " + sn;
+    } else if (action === "rename") {
+      var rn = withExt(curLang, promptName("Rename to:", curFile));
+      if (!rn || rn === curFile) return;
+      rn = uniqueName(curLang, rn);
+      var list = fileList(curLang);
+      list[list.indexOf(curFile)] = rn;
+      writeDoc(curLang, rn, ed.value);
+      lsDel(docKey(curLang, curFile));
+      setFileList(curLang, list);
+      curFile = rn;
+      lsSet("skjegg-pg-open:" + curLang, rn);
+      srcLabel.textContent = rn;
+      refreshFileMenus();
+      status.textContent = "renamed to " + rn;
+    } else if (action === "delete") {
+      if (!confirm("Delete " + curFile + "? This cannot be undone.")) return;
+      var left = fileList(curLang).filter(function (x) { return x !== curFile; });
+      lsDel(docKey(curLang, curFile));
+      setFileList(curLang, left);
+      var f = ensureFiles(curLang);     // recreates a scratch file if none remain
+      status.textContent = "deleted; opened " + f.open;
+      curFile = null;                   // force openFile to load it fresh
+      openFile(f.open);
+    }
+  });
+
+  function promptName(msg, dflt) {
+    var s = window.prompt(msg, dflt);
+    return s == null ? "" : s;
+  }
+
+  function loadLang(lang) {
     exitView();
     curLang = lang;
     var L = LANGS[lang];
-    srcLabel.textContent = "source." + L.ext;
     populateSamples();
-    var saved = restore(lang);
-    if (saved != null && !seedSample) {
-      ed.value = saved;
-    } else {
-      var first = Object.keys(L.samples)[0];
-      ed.value = L.samples[first];
-      samples.value = first;
-    }
-    refreshEditor(); invalidate();
-    // load the file bundle (if any) for both the compiler memfs and the viewer
+    populateHelp();
     curBundle = null;
-    bundleSel.value = "";
-    populateBundleMenu(null);
+    var f = ensureFiles(lang);
+    curFile = f.open;
+    lsSet("skjegg-pg-open:" + lang, curFile);
+    var c = readDoc(lang, curFile);
+    ed.value = c != null ? c : "";
+    srcLabel.textContent = curFile;
+    refreshEditor(); invalidate();
+    refreshFileMenus();
+    // a file bundle (if any) feeds both the compiler memfs and the reference view
     if (L.bundle) {
       ensureBundle(L).then(function (entry) {
-        if (curLang === lang) { curBundle = entry; populateBundleMenu(entry); }
+        if (curLang === lang) { curBundle = entry; refreshFileMenus(); }
       }).catch(function () { /* surfaced on compile */ });
     }
     if (L.note) log("[" + L.label + "] " + L.note, "log-info");
@@ -535,17 +1256,34 @@
     var o = document.createElement("option");
     o.value = id; o.textContent = LANGS[id].label; langSel.appendChild(o);
   });
+
+  // project selector: "(none)" plus each built-in project
+  (function () {
+    var none = document.createElement("option");
+    none.value = ""; none.textContent = "(none)"; projectSel.appendChild(none);
+    PROJECT_ORDER.forEach(function (id) {
+      var o = document.createElement("option");
+      o.value = id; o.textContent = PROJECTS[id].label; projectSel.appendChild(o);
+    });
+  })();
+  projectSel.addEventListener("change", function () {
+    var cfg = PROJECTS[projectSel.value];
+    buildProjectBtn.style.display = cfg ? "" : "none";
+    buildProjectBtn.disabled = busy || !cfg;
+    if (cfg && cfg.note) log("[project] " + cfg.note, "log-info");
+  });
   langSel.addEventListener("change", function () {
     exitView();          // restore the real source before persisting it
     persist();
-    try { localStorage.setItem("skjegg-pg-lang", langSel.value); } catch (e) {}
-    loadLang(langSel.value, false);
+    lsSet("skjegg-pg-lang", langSel.value);
+    loadLang(langSel.value);
   });
   samples.addEventListener("change", function () {
     var name = samples.value, L = LANGS[curLang];
     if (L.samples[name]) {
       exitView();
       ed.value = L.samples[name]; refreshEditor(); persist(); invalidate();
+      status.textContent = "loaded sample '" + name + "' into " + curFile;
     }
   });
 
@@ -568,7 +1306,7 @@
     if (savedLang && LANGS[savedLang]) startLang = savedLang;
   } catch (e) {}
   langSel.value = startLang;
-  loadLang(startLang, false);
+  loadLang(startLang);
   log("skjegg playground. Each compiler here is skjegg compiling itself to " +
       "WebAssembly: pick a language, press Compile to turn the source into a " +
       ".wasm executable (C, BASIC, Pascal and MooScript are then linked against " +
