@@ -459,22 +459,39 @@ callsig_eq(const struct callsig *a, const struct callsig *b)
 #define WASI_PREFIX "__wasi_"
 #define WASI_PREFIX_LEN 7
 
+/* An external named __skj_canvas_<field> is a host canvas import: it imports
+   skj_canvas.<field> (the drawing seam, doc/internals/wasm-canvas-abi.md),
+   the same convention as __wasi_.  The linker (skj-ld-wasm) carries any
+   non-env module through to a real import, so no linker change is needed. */
+#define CANVAS_PREFIX "__skj_canvas_"
+#define CANVAS_PREFIX_LEN 13
+
 static int
 is_wasi_ext(const char *name)
 {
     return strncmp(name, WASI_PREFIX, WASI_PREFIX_LEN) == 0;
 }
 
+static int
+is_canvas_ext(const char *name)
+{
+    return strncmp(name, CANVAS_PREFIX, CANVAS_PREFIX_LEN) == 0;
+}
+
 static const char *
 ext_import_module(const char *name)
 {
-    return is_wasi_ext(name) ? "wasi_snapshot_preview1" : "env";
+    if (is_wasi_ext(name))   return "wasi_snapshot_preview1";
+    if (is_canvas_ext(name)) return "skj_canvas";
+    return "env";
 }
 
 static const char *
 ext_import_field(const char *name)
 {
-    return is_wasi_ext(name) ? name + WASI_PREFIX_LEN : name;
+    if (is_wasi_ext(name))   return name + WASI_PREFIX_LEN;
+    if (is_canvas_ext(name)) return name + CANVAS_PREFIX_LEN;
+    return name;
 }
 
 static void

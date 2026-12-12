@@ -4,7 +4,56 @@ All notable changes to this project are recorded here, newest first, grouped by
 month. Releases up to and including 0.12.0 are reconstructed from their git tag
 notes; the detail there is shallower than for recent releases.
 
-## November 2026
+## December 2026
+
+### 0.72.0
+
+The WASM browser playground gains a 2D canvas with animation across C, Pascal,
+and BASIC, can build multi-file projects and compile the compiler itself, and
+BASIC gains a first-class procedure type.
+
+#### Added
+- A 2D canvas in the browser playground. A shared software framebuffer library
+  (`runtime/canvas2d.c`, `include/canvas2d.h`) exposes an HTML-canvas-shaped
+  `c2d_*` drawing surface (fill and stroke styles, rectangles, paths, arcs) that
+  presents to a host canvas through a single WASM host import, and drives
+  animation through a `request_frame` callback wired to the browser's
+  `requestAnimationFrame`. All three graphical front ends reach it: C calls the
+  `c2d_*` entry points directly, Pascal through a shipped `canvas` unit, and
+  BASIC through a shipped `Canvas` module. Each ships a "Canvas: 2D context"
+  sample. The playground staging builds the engine archives and the run page
+  drives the frame loop; a canvas program runs in a new tab, since the in-page
+  runner has no canvas.
+- "Compile the compiler" in the browser. The playground can build a multi-file
+  project and self-host: the WASM C compiler (`skj-cc.wasm`) compiles the
+  toolkit's own sources on the WASM linker (`skj-ld.wasm`) in the browser. A
+  test proves the self-host path on the WASM toolchain, and the feasibility and
+  browser path are recorded in the plan and in `doc/internals/wasm-canvas-abi.md`.
+- A BASIC procedure type. `PROC(scalars...)` is a code-pointer type and `@name`
+  takes a procedure's value; a procedure value is called indirectly (a
+  `call_indirect` on WASM). A `PROC(...)` parameter is now a `.bmi` module value
+  class, so an exported module routine may take a procedure callback: the nested
+  scalar signature is encoded in the interface and interned on import so `@name`
+  type-checks across the module boundary. This is what lets the BASIC `Canvas`
+  module export `RequestFrame(cb AS PROC(FLOAT))`. See
+  `doc/languages/basic-modules.md`.
+- Fixed-array bounds checking in BASIC, gated by `$CHECK BOUNDS`: a fixed-array
+  subscript is range-checked when the directive is on, and unchecked (as before)
+  when it is off.
+- Playground UX: named files with a File menu and a unified open list, a Help
+  menu linking each language's manuals, and a "Run in new tab" standalone runner
+  page. A binary-heap priority queue ships as a BASIC sample and as an
+  `examples/basic` program.
+
+#### Changed
+- The Pascal `canvas` unit and the playground plumbing load per-language canvas
+  archives (gzipped) into the browser's in-memory filesystem and stage them at
+  link time, reusing the language-neutral unit-cache path.
+
+#### Fixed
+- `skj-cc`: a chained or nested assignment keeps its operand's float type, so
+  the assigned value is no longer narrowed.
+- Pascal: a void procedure import is called as a void call.
 
 ### 0.71.0
 

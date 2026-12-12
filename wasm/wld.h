@@ -141,6 +141,7 @@ int warchive_read(struct wobjvec *v, const char *path);
    that calls main), imports the three preview1 functions, and exports _start;
    with entry clear it links a plain reactor module with no runtime. */
 void wlink(struct wobj **objs, int nobj, const char **exports, int nexports,
+           const char **optexports, int noptexports,
            int entry, const char *outpath);
 
 #endif /* WASM_WLD_H */

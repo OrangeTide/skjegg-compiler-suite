@@ -533,10 +533,15 @@ check-cc-wasm: build/skj-cc-wasm build/skj-ld-wasm | build
 ## per-backend BASIC lanes run).  WAIT spins on the monotonic clock here, since
 ## WASI preview1 has no simple relative sleep, so TIME and WAIT stay consistent.
 ## Skips cleanly when wasmtime is absent.
+##   basic_t033_boundsfault asserts a runtime fault (message on stderr, nonzero
+##   exit); this runner compares stdout only and ignores the exit code, so it is
+##   excluded here and covered on the native tiers by run-tests.sh instead.
 PHONY += check-bc-wasm
+BAS_WASM_EXCLUDE := basic_t033_boundsfault
 check-bc-wasm: build/skj-bc-wasm build/skj-cc-wasm build/skj-ld-wasm | build
 	@BCBIN="$(CURDIR)/build/skj-bc-wasm" CCBIN="$(CURDIR)/build/skj-cc-wasm" \
 	 LD="$(CURDIR)/build/skj-ld-wasm" WASMTIME="$(WASMTIME)" \
+	 EXCLUDE="$(BAS_WASM_EXCLUDE)" \
 	 OUTDIR="$(CURDIR)/build/basic-wasm" sh tests/run-basic-wasm-tests.sh
 
 ## check-pc-wasm: the Pascal corpus on WASM.  Each tests/pascal_t*.pas is
@@ -611,6 +616,11 @@ PLAYGROUND_RT := build/wasm-selfhost/rt/pascal_rt.o build/wasm-selfhost/rt/wasi_
 ## / playground name it, so the prerequisite list does not expand empty on a
 ## clean checkout (a prerequisite list expands as make reads the target's line).
 CC_PLAYGROUND_RT := $(patsubst %.c,build/wasm-selfhost/rt/c/%.o,$(notdir $(WASM_LIBC_SRCS)))
+## The shared software framebuffer (runtime/skjgfx.c, used through <skjgfx.h>)
+## and the Canvas-2D engine over it (runtime/canvas2d.c, <canvas2d.h>) are
+## archived with the C runtime; the linker pulls them only when a program draws.
+CC_PLAYGROUND_RT += build/wasm-selfhost/rt/c/skjgfx.o
+CC_PLAYGROUND_RT += build/wasm-selfhost/rt/c/canvas2d.o
 
 ## The C runtime packed into one archive, the way the playground ships it
 ## (rt/c.a.gz).  The browser hands this whole archive to skj-ld.wasm, which
@@ -669,6 +679,138 @@ check-playground-selfhost: build/wasm-selfhost/skj-sc.wasm build/wasm-selfhost/s
 	 OUTDIR="$(CURDIR)/build/playground-selfhost" \
 	 sh tests/run-playground-selfhost.sh
 
+## check-selfhost-cc-wasm: the playground's "compile the compiler" path, headless.
+## The self-hosted skj-cc.wasm compiles every one of its own TUs under wasmtime and
+## skj-ld.wasm links them into a fresh skj-cc.wasm, which then compiles and runs a
+## program.  SRCS/CFLAGS come from the same selfhost_cc_srcs/flags the self-host
+## build uses, so this tracks that source list.  Skips cleanly without wasmtime.
+PHONY += check-selfhost-cc-wasm
+check-selfhost-cc-wasm: build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-ld.wasm \
+    build/wasm-selfhost/rt/c.a build/version.h | build
+	@SELFHOST_DIR="$(CURDIR)/build/wasm-selfhost" WASMTIME="$(WASMTIME)" \
+	 OUTDIR="$(CURDIR)/build/selfhost-cc-wasm" \
+	 SRCS="$(selfhost_cc_srcs)" \
+	 CFLAGS="$(selfhost_cflags) -Icc -Icpp" \
+	 sh tests/run-selfhost-cc-wasm.sh
+
+## check-playground-project: the browser "Build project" (compile the compiler)
+## data path, against the real wasms and the real wasi-shim under deno.  It packs
+## the compiler sources into a bundle and drives compile-each-unit, link, and a
+## self-test, guarding the bundle format and the shim path handling that the
+## wasmtime lane (a real filesystem) does not.  SRCS/HDRS track selfhost_cc_srcs
+## and the header tree.  Skips cleanly without deno.
+SELFHOST_CC_HDRS := $(shell find cc cpp ir backend wasm include libc runtime -name '*.h' 2>/dev/null | sort) build/version.h
+PHONY += check-playground-project
+check-playground-project: build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-ld.wasm \
+    build/version.h | build
+	@SELFHOST_DIR="$(CURDIR)/build/wasm-selfhost" \
+	 OUTDIR="$(CURDIR)/build/playground-project" \
+	 SRCS="$(selfhost_cc_srcs)" HDRS="$(SELFHOST_CC_HDRS)" \
+	 sh tests/run-playground-project.sh
+
+## check-canvas-present: the canvas present-only path (increment 1).  Compile a
+## C program using <skjcanvas.h>, link it, and run it under deno with a present
+## stub that checks the framebuffer, guarding the __skj_canvas_ backend prefix,
+## the linker import pass-through, and the shim memory read.  Skips without deno.
+PHONY += check-canvas-present
+check-canvas-present: build/skj-cc-wasm build/skj-ld-wasm build/wasm-selfhost/rt/c.a | build
+	@CC="$(CURDIR)/build/skj-cc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 CA="$(CURDIR)/build/wasm-selfhost/rt/c.a" \
+	 OUTDIR="$(CURDIR)/build/canvas-present" \
+	 sh tests/run-canvas-present.sh
+
+## check-canvas-frame: the canvas animation loop (increment 2).  Compile a C
+## program that defines skj_frame and uses now_ms/poll_event, link it with
+## --export-if-defined, and drive the frame loop under deno, feeding input and
+## checking the presented frame.  Guards the now_ms/poll_event imports, the
+## linker's optional-export flag, and the frame protocol.  Skips without deno.
+PHONY += check-canvas-frame
+check-canvas-frame: build/skj-cc-wasm build/skj-ld-wasm build/wasm-selfhost/rt/c.a | build
+	@CC="$(CURDIR)/build/skj-cc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 CA="$(CURDIR)/build/wasm-selfhost/rt/c.a" \
+	 OUTDIR="$(CURDIR)/build/canvas-frame" \
+	 sh tests/run-canvas-frame.sh
+
+## check-canvas-gfx: the shared software framebuffer <skjgfx.h> (increment 3).
+## Compile a C program that draws with skjgfx and presents it, link it against
+## the C archive (so the linker must pull skjgfx from c.a), and check the
+## presented pixels under deno.  Skips without deno.
+PHONY += check-canvas-gfx
+check-canvas-gfx: build/skj-cc-wasm build/skj-ld-wasm build/wasm-selfhost/rt/c.a | build
+	@CC="$(CURDIR)/build/skj-cc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 CA="$(CURDIR)/build/wasm-selfhost/rt/c.a" \
+	 OUTDIR="$(CURDIR)/build/canvas-gfx" \
+	 sh tests/run-canvas-gfx.sh
+
+## check-canvas2d: the Canvas-2D engine <canvas2d.h> (increment 3) end to end.
+## Compile a C program that draws and animates with it, link it against the C
+## archive with --export-if-defined skj_frame, and drive the rAF loop under deno,
+## checking the presented pixels.  Skips without deno.
+PHONY += check-canvas2d
+check-canvas2d: build/skj-cc-wasm build/skj-ld-wasm build/wasm-selfhost/rt/c.a | build
+	@CC="$(CURDIR)/build/skj-cc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 CA="$(CURDIR)/build/wasm-selfhost/rt/c.a" \
+	 OUTDIR="$(CURDIR)/build/canvas2d" \
+	 sh tests/run-canvas2d.sh
+
+## check-canvas-pascal: the Pascal canvas unit (increment 3) end to end.
+## Compile a Pascal program that `uses canvas`, link it against the canvas unit
+## archive, and drive the rAF loop under deno with the shared canvas2d checker.
+## Skips without deno.
+PHONY += check-canvas-pascal
+check-canvas-pascal: build/skj-pc-wasm build/skj-ld-wasm build/wasm-selfhost/canvas.a \
+    build/wasm-selfhost/rt/pascal_rt.o build/wasm-selfhost/rt/wasi_file.o | build
+	@PCBIN="$(CURDIR)/build/skj-pc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 CANVAS_A="$(CURDIR)/build/wasm-selfhost/canvas.a" \
+	 PRT="$(CURDIR)/build/wasm-selfhost/rt/pascal_rt.o" \
+	 WASIO="$(CURDIR)/build/wasm-selfhost/rt/wasi_file.o" \
+	 OUTDIR="$(CURDIR)/build/canvas-pascal" \
+	 sh tests/run-canvas-pascal.sh
+
+## The Pascal canvas unit (pages/playground/canvas.pas): a unit archive carrying
+## its .ppm interface, the compiled wrapper object, and the C engine objects
+## (canvas2d + skjgfx) it binds to.  The browser stages it so `uses canvas`
+## resolves at compile and the linker pulls the engine only when drawing is used.
+build/wasm-selfhost/canvas.ppm: pages/playground/canvas.pas build/skj-pc-wasm | build
+	@mkdir -p build/wasm-selfhost
+	./build/skj-pc-wasm --emit-unit --meta $@ -o build/wasm-selfhost/canvas.o $<
+
+build/wasm-selfhost/canvas.a: build/wasm-selfhost/canvas.ppm \
+    build/wasm-selfhost/rt/c/canvas2d.o build/wasm-selfhost/rt/c/skjgfx.o \
+    build/skj-ar | build
+	sh tests/pascal-archive.sh build/skj-ar $@ build/wasm-selfhost/canvas.ppm \
+	    build/wasm-selfhost/canvas.o build/wasm-selfhost/rt/c/canvas2d.o \
+	    build/wasm-selfhost/rt/c/skjgfx.o
+
+## The BASIC canvas module (pages/playground/canvas.bas): a module archive
+## carrying its .bmi interface, the compiled module object (EXTERNAL-only, so
+## nearly empty), and the C engine objects (canvas2d + skjgfx) it binds to.  The
+## browser stages it under the module's own name (Canvas.a) so `IMPORT Canvas`
+## resolves at compile and the linker pulls the engine only when drawing is used.
+build/wasm-selfhost/basic-canvas.bmi: pages/playground/canvas.bas build/skj-bc-wasm | build
+	@mkdir -p build/wasm-selfhost
+	./build/skj-bc-wasm --emit-module --meta $@ -o build/wasm-selfhost/basic-canvas.o $<
+
+build/wasm-selfhost/basic-canvas.a: build/wasm-selfhost/basic-canvas.bmi \
+    build/wasm-selfhost/rt/c/canvas2d.o build/wasm-selfhost/rt/c/skjgfx.o \
+    build/skj-ar | build
+	sh tests/basic-archive.sh build/skj-ar $@ build/wasm-selfhost/basic-canvas.bmi \
+	    build/wasm-selfhost/basic-canvas.o build/wasm-selfhost/rt/c/canvas2d.o \
+	    build/wasm-selfhost/rt/c/skjgfx.o
+
+## check-canvas-basic: the BASIC canvas module (increment 3) end to end.
+## Compile a BASIC program that imports it, link against the canvas module
+## archive (pulling the C engine), and drive the rAF loop under deno with the
+## shared canvas2d checker.  Skips without deno.
+PHONY += check-canvas-basic
+check-canvas-basic: build/skj-bc-wasm build/skj-cc-wasm build/skj-ld-wasm \
+    build/wasm-selfhost/basic-canvas.a | build
+	@BCBIN="$(CURDIR)/build/skj-bc-wasm" CCBIN="$(CURDIR)/build/skj-cc-wasm" \
+	 LD="$(CURDIR)/build/skj-ld-wasm" \
+	 CANVAS_A="$(CURDIR)/build/wasm-selfhost/basic-canvas.a" \
+	 OUTDIR="$(CURDIR)/build/canvas-basic" \
+	 sh tests/run-canvas-basic.sh
+
 ## playground: assemble the multi-language browser playground into
 ## build/playground/.  Builds every self-hosted compiler wasm (skj-sc/bc/pc/mooc)
 ## plus the self-hosted linker (skj-ld) and the language runtime objects, then
@@ -678,11 +820,19 @@ PLAYGROUND_WASMS := build/wasm-selfhost/skj-sc.wasm build/wasm-selfhost/skj-bc.w
     build/wasm-selfhost/skj-pc.wasm build/wasm-selfhost/skj-mooc.wasm \
     build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-ld.wasm
 PHONY += playground
-playground: $(PLAYGROUND_WASMS) $(PLAYGROUND_RT) $(CC_PLAYGROUND_RT) build/skj-ar
+playground: $(PLAYGROUND_WASMS) $(PLAYGROUND_RT) $(CC_PLAYGROUND_RT) \
+    build/wasm-selfhost/canvas.a build/wasm-selfhost/basic-canvas.a build/skj-ar
 	@mkdir -p build/playground/rt build/playground/bundle
-	cp pages/playground/index.html pages/playground/*.js build/playground/
+	cp pages/playground/*.html pages/playground/*.js build/playground/
 	cp $(PLAYGROUND_WASMS) build/playground/
 	cp $(PLAYGROUND_RT) build/playground/rt/
+	# The Pascal canvas unit, gzipped (its C engine object is mostly a zeroed
+	# framebuffer, so it compresses to a few KB); the page gunzips it and stages
+	# it for the compiler and the linker.
+	gzip -9 -c build/wasm-selfhost/canvas.a > build/playground/rt/canvas.a.gz
+	# The BASIC canvas module, likewise gzipped; the page stages it under the
+	# module's own name (Canvas.a) so `IMPORT Canvas` resolves in the browser.
+	gzip -9 -c build/wasm-selfhost/basic-canvas.a > build/playground/rt/basic-canvas.a.gz
 	# The C runtime (the full WASM libc) ships as one gzipped ar archive the link
 	# worker unpacks in the browser: one fetch, compressed, instead of ~25 loose
 	# objects.  skj-ld.wasm does not read archives, so the worker splits it.
@@ -692,6 +842,12 @@ playground: $(PLAYGROUND_WASMS) $(PLAYGROUND_RT) $(CC_PLAYGROUND_RT) build/skj-a
 	# The C language bundle: the libc headers, seeded into the compiler worker's
 	# memfs so #include <stdio.h> resolves (the browser counterpart of -Iinclude).
 	$(NODE) pages/playground/gen-bundle.js build/playground/bundle/c.json include include
+	# The self-host project bundle: the C compiler's own sources (the .c marked as
+	# compilation units) plus the headers they include, for "Build project".  One
+	# gzipped fetch, about 190 KB, the browser counterpart of the source tree.
+	sh pages/playground/gen-selfhost-bundle.sh build/playground/bundle/selfhost-cc.json \
+	    "$(selfhost_cc_srcs)" "$(SELFHOST_CC_HDRS)"
+	gzip -9 -f build/playground/bundle/selfhost-cc.json
 	@echo "playground ready at build/playground/; serve over http, e.g."
 	@echo "    (cd build/playground && $(NODE) serve.js 8080)"
 	@echo "then open http://localhost:8080/"
@@ -3448,7 +3604,7 @@ PHONY += FORCE
 FORCE:
 
 PHONY += check
-check: build/skj-mooc build/skj-pc build/skj-bc $(SCM_TESTS:tests/%.scm=build/%) $(MOO_TESTS:tests/%.moo=build/%) $(MOO_TOY_TESTS:tests/%.moo=build/%) $(PAS_TESTS_NOFLOAT:tests/%.pas=build/%) $(BAS_TESTS_CF:tests/%.bas=build/%) test-basic-bmi test-basic-module test-basic-import test-basic-import-qual test-basic-opaque test-basic-opaque-qual test-basic-external test-basic-handle-types test-basic-example test-pc-units test-pc-gc-sections
+check: build/skj-mooc build/skj-pc build/skj-bc $(SCM_TESTS:tests/%.scm=build/%) $(MOO_TESTS:tests/%.moo=build/%) $(MOO_TOY_TESTS:tests/%.moo=build/%) $(PAS_TESTS_NOFLOAT:tests/%.pas=build/%) $(BAS_TESTS_CF:tests/%.bas=build/%) test-basic-bmi test-basic-module test-basic-import test-basic-import-qual test-basic-opaque test-basic-opaque-qual test-basic-external test-basic-handle-types test-basic-proc-errors test-basic-example test-basic-heap test-pc-units test-pc-gc-sections
 	@sh tests/run-tests.sh "$(QEMU)"
 
 ## RISC-V per-test rules: tests/<name>.scm -> build/rv/<name>.s -> .o -> binary
@@ -3599,7 +3755,7 @@ $(BAS_X64_BINS): build/x86_64/%: build/x86_64/%.o build/x86_64/start_sysv.o buil
 	$(X64_LD) -m elf_x86_64 -o $@ build/x86_64/start_sysv.o build/x86_64/basic_rt.o build/x86_64/basic_sys.o $<
 
 PHONY += check-x86-64-bc
-check-x86-64-bc: build/skj-bc-x86-64 $(BAS_X64_BINS) test-basic-opaque-x86-64 test-basic-opaque-qual-x86-64 test-basic-ext-x86-64
+check-x86-64-bc: build/skj-bc-x86-64 $(BAS_X64_BINS) test-basic-opaque-x86-64 test-basic-opaque-qual-x86-64 test-basic-ext-x86-64 test-basic-ext-cb-x86-64
 	@sh tests/run-tests.sh "$(QEMU_X64)" build/x86_64
 
 ## Opaque-TYPE module path on x86-64 (the .bmi is .target lp64, handles 8 bytes).
@@ -3646,6 +3802,19 @@ test-basic-ext-x86-64: build/x86_64/basic_ext_call
 	@$(QEMU_X64) build/x86_64/basic_ext_call > build/x86_64/basic_ext_call.out; \
 	 diff tests/basic_ext_call.expected build/x86_64/basic_ext_call.out \
 	    && echo "PASS: basic EXTERNAL i32 boundary on x86-64 (arg narrow + result widen)"
+
+## A BASIC procedure value (@name) passed to a C routine that calls it back,
+## the RequestFrame(@Draw) host-callback pattern, end to end on x86-64.
+build/x86_64/basic_ext_cb_shim.o: tests/basic_ext_cb_shim.c | build/x86_64
+	$(CC) -std=c99 -O2 -Wall -ffreestanding -c -o $@ $<
+
+build/x86_64/basic_ext_cb: build/x86_64/basic_ext_cb.o build/x86_64/start_sysv.o build/x86_64/basic_rt.o build/x86_64/basic_sys.o build/x86_64/basic_ext_cb_shim.o
+	$(X64_LD) -m elf_x86_64 -o $@ build/x86_64/start_sysv.o build/x86_64/basic_rt.o build/x86_64/basic_sys.o build/x86_64/basic_ext_cb_shim.o build/x86_64/basic_ext_cb.o
+
+test-basic-ext-cb-x86-64: build/x86_64/basic_ext_cb
+	@$(QEMU_X64) build/x86_64/basic_ext_cb > build/x86_64/basic_ext_cb.out; \
+	 diff tests/basic_ext_cb.expected build/x86_64/basic_ext_cb.out \
+	    && echo "PASS: basic procedure value across EXTERNAL on x86-64 (host callback)"
 
 build/arm64/basic_rt.o: runtime/basic_rt.c | build/arm64
 	$(A64_CC) -std=c99 -O2 -Wall -ffreestanding -c -o $@ $<
@@ -5121,6 +5290,28 @@ PHONY += test-gc
 test-gc: build/test_gc
 	./build/test_gc
 
+## Host unit test for the shared software framebuffer (runtime/skjgfx.c), so its
+## geometry is guarded without a cross toolchain or deno.
+## -iquote (not -I) for include/: that dir is the guest libc and would otherwise
+## shadow the host's <stdio.h>; -iquote only serves the "skjgfx.h" quote include.
+build/gfx_test: tests/gfx_test.c runtime/skjgfx.c include/skjgfx.h | build
+	$(CC) $(CFLAGS) -iquote include -o $@ tests/gfx_test.c runtime/skjgfx.c
+
+PHONY += test-gfx
+test-gfx: build/gfx_test
+	./build/gfx_test
+
+## Host unit test for the Canvas-2D engine (runtime/canvas2d.c): drives the
+## web-canvas-style API and the requestAnimationFrame loop with a present stub.
+build/canvas2d_test: tests/canvas2d_test.c runtime/canvas2d.c runtime/skjgfx.c \
+    include/canvas2d.h include/skjgfx.h include/skjcanvas.h | build
+	$(CC) $(CFLAGS) -iquote include -o $@ tests/canvas2d_test.c \
+	    runtime/canvas2d.c runtime/skjgfx.c
+
+PHONY += test-canvas2d
+test-canvas2d: build/canvas2d_test
+	./build/canvas2d_test
+
 ## The MIPS system (privileged) tier: CP0 exceptions, interrupts and RFE,
 ## driven host-side against emu/mips32.c with no cross toolchain or qemu (the
 ## test-gc / test_rv_irq pattern).
@@ -5987,6 +6178,24 @@ test-basic-example: build/basic_example_shapes
 	 diff examples/basic/shapes.expected build/basic_example_shapes.out \
 	    && echo "PASS: basic module example (examples/basic: Geometry + shapes)"
 
+## A larger single-program BASIC demo (examples/basic/heap.bas): a binary
+## min-heap used as a priority queue, exercising arrays, PROC/FN, and control
+## flow. Built and run on ColdFire, output checked against heap.expected.
+build/heap.s: examples/basic/heap.bas build/skj-bc | build
+	./build/skj-bc -o $@ $<
+
+build/heap.o: build/heap.s build/skj-as | build
+	./build/skj-as -o $@ $<
+
+build/basic_example_heap: build/heap.o build/start.o build/basic_rt.o build/skj-ld
+	./build/skj-ld -o $@ build/start.o build/basic_rt.o build/heap.o
+
+PHONY += test-basic-heap
+test-basic-heap: build/basic_example_heap
+	@qemu-m68k build/basic_example_heap > build/basic_example_heap.out; \
+	 diff examples/basic/heap.expected build/basic_example_heap.out \
+	    && echo "PASS: basic heap example (examples/basic: binary-heap priority queue)"
+
 ## Pascal units (uses/unit): a leaf unit (pcmathu) exporting a const, a record
 ## type, a function and a procedure; a unit (pcgeom) that uses pcmathu in its
 ## interface; and a program that uses both (a diamond that pulls pcmathu once).
@@ -6130,6 +6339,29 @@ test-basic-handle-types: build/skj-bc
 	   build/herr_ret.err || { echo "FAIL: return mismatch message"; fail=1; }; \
 	 test $$fail -eq 0 \
 	   && echo "PASS: typed handle mismatches rejected (argument, assignment, return)"; \
+	 exit $$fail
+
+## Procedure-type diagnostics: a signature mismatch on assignment, @ of an FN,
+## and a PROC(...) as an FN return must each fail to compile with its message.
+## Host-only (rejected before any code is emitted), so no backend is needed.
+PHONY += test-basic-proc-errors
+test-basic-proc-errors: build/skj-bc
+	@fail=0; \
+	 for t in mismatch fn ret; do \
+	   if ./build/skj-bc -o /dev/null \
+	        tests/basic_err_proc_$$t.bas 2>build/perr_$$t.err; then \
+	     echo "FAIL: basic_err_proc_$$t compiled but should have been rejected"; \
+	     fail=1; \
+	   fi; \
+	 done; \
+	 grep -q "takes a procedure value of a different signature" \
+	   build/perr_mismatch.err || { echo "FAIL: signature mismatch message"; fail=1; }; \
+	 grep -q "only a PROC has a procedure value" \
+	   build/perr_fn.err || { echo "FAIL: @FN message"; fail=1; }; \
+	 grep -q "an FN cannot return a PROC" \
+	   build/perr_ret.err || { echo "FAIL: PROC return message"; fail=1; }; \
+	 test $$fail -eq 0 \
+	   && echo "PASS: procedure-type mismatches rejected (signature, @FN, FN return)"; \
 	 exit $$fail
 
 build/bmi_selftest: basic/bmi_selftest.c basic/bmi.c ir/util.c ir/arena.c basic/basic.h ir/target.h | build

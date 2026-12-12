@@ -33,13 +33,79 @@ the produced bytes back.
 So the pipeline is compile, then for the object+link languages link, then run,
 all client side with skjegg's own tools.
 
+**Run** executes the module in an in-page worker and shows its output in the
+console. **Run in new tab** opens `run.html` in a separate tab that owns its own
+run worker: the playground hands it the compiled bytes over a same-origin
+`postMessage` handshake (the tab pings when ready, the opener replies with the
+module). Closing the tab destroys its worker, so closing the tab stops the
+program.
+
+**Graphics.** A C program draws by filling an RGBA framebuffer and calling
+`skj_present` from `<skjcanvas.h>`; the run worker posts the pixels as a frame
+and the runner tab draws them on its canvas, so graphics programs want "Run in
+new tab" (the in-page runner has no canvas and says so). A still image draws once
+from `main` ("Canvas: Mandelbrot" sample). An animated program instead defines
+and exports `int skj_frame(double t)`; the runner tab calls it once per frame
+until it returns 0 or the tab closes, and the program reads keyboard and pointer
+input with `skj_poll_event` and times frames with `skj_now_ms` ("Canvas:
+bouncing box" sample, which walks a box and stops on a keypress). Rather than
+set pixels by hand, a program can include `<skjgfx.h>`, the shared software
+framebuffer (clear, lines, rectangles, circles, fill, blit) that the linker
+pulls from the bundled libc only when drawing is used ("Canvas: shapes (skjgfx)"
+sample), or `<canvas2d.h>`, a web-Canvas-2D-style context (fillStyle, fillRect,
+a moveTo/lineTo/arc path with fill and stroke) with a requestAnimationFrame
+animation loop ("Canvas: 2D context" sample). These are increments 1 to 3 of the
+canvas host-import ABI, scoped in
+[doc/internals/wasm-canvas-abi.md](../../doc/internals/wasm-canvas-abi.md).
+Pascal reaches the same engine through the `canvas` unit (`uses canvas`, then
+`FillRect`, `Arc`, `RequestFrame(@proc)`, ...): the page stages the unit's
+archive for the in-browser compiler and linker, so a Pascal program draws and
+animates the same way ("Canvas: 2D context" Pascal sample). The BASIC canvas
+module is still to come.
+
+## Files and local storage
+
+Each language keeps a set of named source files in the browser's
+`localStorage`, one open at a time. The **File** menu has New, Save, Save As,
+Rename and Delete; edits autosave into the open file as you type. The keys are
+`skjegg-pg-files:<lang>` (the file index), `skjegg-pg-doc:<lang>:<name>` (each
+file's content), and `skjegg-pg-open:<lang>` (the open file). An older
+single-buffer key, `skjegg-pg-<lang>`, is migrated into a `scratch` file on
+first load. Nothing leaves the browser; clearing site data clears the files.
+
+The **open** menu lists the language's saved files (editable) and, under a
+`reference` group, any bundled files (read-only, see below). The **sample** menu
+loads a sample program into the open file. The **help** menu opens the selected
+language's reference manual (and the manual index) in a new tab; the links are
+relative to the deployed manual, so they resolve on the Pages site where the
+playground is staged beside `languages/`.
+
+## Projects (compile the compiler)
+
+The **project** menu builds a multi-file program in the browser. The one
+built-in project, "Self-host: skj-cc", rebuilds the C compiler from its own
+sources: the page fetches a gzipped source bundle (about 190 KB,
+`bundle/selfhost-cc.json.gz`, the 41 `.c` units marked `unit:true` plus the
+headers they include), the compiler worker compiles every unit against one
+shared memfs and reports progress, the link worker links the objects into a
+fresh `skj-cc.wasm`, and the page then self-tests the result by compiling a
+snippet with it. **Download** saves the built module.
+
+The bundle comes from the Makefile's `selfhost_cc_srcs` through
+`gen-selfhost-bundle.sh`, so it tracks the real source list. The data path is
+tested headlessly by `check-playground-project` (deno drives the same compile,
+link, and self-test against the real wasms and the real shim), and the compiler
+it produces is tested by `check-selfhost-cc-wasm` (wasmtime). The page
+orchestration is covered by the DOM-shim harness.
+
 ## File bundles
 
 A bundle is the general mechanism for shipping files alongside a language. It is
 a JSON document of `{ path, content, editor }` entries (`gen-bundle.js` packs a
 directory into one). Before a compile, the compiler worker seeds every bundle
 file into its WASI memfs at `path`, so the compiler can open it. An `editor`
-file can also be opened read-only in the editor from the **files** menu.
+file can also be opened read-only in the editor from the `reference` group of
+the **open** menu.
 
 C ships the libc headers as its bundle: `#include <stdio.h>` resolves in the
 browser the same way `-Iinclude` resolves it for the host self-host smoke. The
@@ -89,7 +155,9 @@ under `wasmtime`), the end-to-end proof that the browser path works.
 
 ## Limits
 
-- Console only; no canvas yet (that needs a graphics host-import ABI).
+- The canvas has C and Pascal surfaces; the BASIC, MooScript, and TinScheme
+  drawing surfaces are still to come (BASIC needs a procedure type first, for the
+  frame callback).
 - A TinScheme program that uses delimited continuations (`shift`/`reset`) emits
   WasmFX stack-switching instructions and needs a WasmFX-capable engine to *run*;
   it still compiles correctly everywhere.

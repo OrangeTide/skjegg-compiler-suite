@@ -429,7 +429,7 @@ seam_start_body(struct wbuf *code, int main_idx, int main_np, int main_nr,
 
 void
 wlink(struct wobj **objs, int nobj, const char **exports, int nexports,
-      int entry, const char *outpath)
+      const char **optexports, int noptexports, int entry, const char *outpath)
 {
     int *base;              /* [nobj] output index of each object's first function */
     int **typemap;          /* [nobj][ntypes] object-local -> output type index */
@@ -808,24 +808,36 @@ wlink(struct wobj **objs, int nobj, const char **exports, int nexports,
     wbuf_section(&mod, 6, &sec);
     wbuf_free(&sec);
 
-    /* Export (7): memory, _start (when built), and the requested functions */
-    wbuf_init(&sec);
-    wbuf_uleb(&sec, (uint64_t)(1 + (g_synth ? 1 : 0) + nexports));
-    wbuf_name(&sec, "memory");
-    wbuf_byte(&sec, 0x02); wbuf_uleb(&sec, 0);
-    if (g_synth) {
-        wbuf_name(&sec, "_start");
-        wbuf_byte(&sec, 0x00); wbuf_uleb(&sec, (uint64_t)start_idx);
+    /* Export (7): memory, _start (when built), the requested functions, and the
+       optional ones (--export-if-defined) that the link actually resolved. */
+    {
+        int nopt = 0;
+        for (i = 0; i < noptexports; i++)
+            if (gfunc_find(optexports[i]) >= 0) nopt++;
+        wbuf_init(&sec);
+        wbuf_uleb(&sec, (uint64_t)(1 + (g_synth ? 1 : 0) + nexports + nopt));
+        wbuf_name(&sec, "memory");
+        wbuf_byte(&sec, 0x02); wbuf_uleb(&sec, 0);
+        if (g_synth) {
+            wbuf_name(&sec, "_start");
+            wbuf_byte(&sec, 0x00); wbuf_uleb(&sec, (uint64_t)start_idx);
+        }
+        for (i = 0; i < nexports; i++) {
+            int v = gfunc_find(exports[i]);
+            if (v < 0)
+                die("cannot export undefined symbol: %s", exports[i]);
+            wbuf_name(&sec, exports[i]);
+            wbuf_byte(&sec, 0x00); wbuf_uleb(&sec, (uint64_t)v);
+        }
+        for (i = 0; i < noptexports; i++) {
+            int v = gfunc_find(optexports[i]);
+            if (v < 0) continue;
+            wbuf_name(&sec, optexports[i]);
+            wbuf_byte(&sec, 0x00); wbuf_uleb(&sec, (uint64_t)v);
+        }
+        wbuf_section(&mod, 7, &sec);
+        wbuf_free(&sec);
     }
-    for (i = 0; i < nexports; i++) {
-        int v = gfunc_find(exports[i]);
-        if (v < 0)
-            die("cannot export undefined symbol: %s", exports[i]);
-        wbuf_name(&sec, exports[i]);
-        wbuf_byte(&sec, 0x00); wbuf_uleb(&sec, (uint64_t)v);
-    }
-    wbuf_section(&mod, 7, &sec);
-    wbuf_free(&sec);
 
     /* Elem (9): one active segment placing each table function at its slot,
        starting at slot 1 (slot 0 is the reserved null entry) */

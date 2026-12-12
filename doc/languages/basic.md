@@ -70,13 +70,14 @@ defined before it is used, the same rule `PROC` and `FN` follow.
 ## Types
 
 ```ebnf
-Type       = ScalarType | VectorType | RecordType .
+Type       = ScalarType | VectorType | RecordType | ProcType .
 RecordType = IDENTIFIER .                 (* a record type declared with TYPE *)
 ScalarType = 'INT'       (* 64-bit signed integer *)
            | 'FLOAT'     (* 64-bit IEEE double *)
            | 'BYTE'      (* 8-bit unsigned, 0..255 *)
            | 'STRING' .
 VectorType = 'VECTOR' 'OF' Type .
+ProcType   = 'PROC' '(' [ ScalarType { ',' ScalarType } ] ')' .
 ```
 
 `BYTE` exists mainly for buffer and array work. A `BYTE` promotes to `INT` in
@@ -90,6 +91,21 @@ meant is clear from context, a type after `AS`, a function in an expression.
 `STRING` and `VECTOR OF T` values are handles: a variable of that type holds a
 reference to data that lives elsewhere. The scalar types and records built only
 from scalars are plain values.
+
+A `PROC(...)` type is a procedure value: a reference to a `PROC` that takes the
+listed scalar parameters and returns nothing. The parameter types list the
+scalar types the procedure takes (`PROC(FLOAT)`, `PROC(INT, INT)`, `PROC()`); a
+procedure value carries no return, so only `PROC` routines, never `FN`, have
+one. A value of this type is produced by `@name` (the procedure-value operator,
+below), held in a variable or parameter of a matching `PROC(...)` type, and
+called like a routine, `cb(args)`. It aligns the language with a host drawing
+API that registers a frame callback, `RequestFrame(@Draw)`, where the host calls
+back once per frame. A procedure value is a plain code pointer, so a `PROC(...)`
+parameter also binds a foreign callback type across an `EXTERNAL` declaration. A
+`PROC(...)` type is written where a scalar type is, in a `DIM` or a parameter;
+it is not yet a record field, a vector element, or an `FN` return, and the
+parameters it lists are scalar types only (`INT`, `FLOAT`, `BYTE`, `STRING`),
+not records or vectors.
 
 ## Declarations
 
@@ -199,8 +215,12 @@ ForwardDecl = 'DECLARE' ( 'PROC' IDENTIFIER '(' [ ParamList ] ')'
 ```ebnf
 StatementList = { Statement Terminator } .
 Terminator    = ':' | NEWLINE .
-Statement     = [ SimpleStmt | CompoundStmt ] .
+Statement     = [ SimpleStmt | CompoundStmt | Metacommand ] .
                 (* the empty production allows blank lines and a trailing ':' *)
+
+Metacommand = '$' 'CHECK' 'BOUNDS' ( 'ON' | 'OFF' ) .
+              (* a compile-time directive, not executable; see Metacommands.
+                 CHECK, BOUNDS, ON, OFF are contextual words, not reserved. *)
 
 SimpleStmt = AssignOrCall
            | DimStmt | ConstStmt | EnumStmt
@@ -336,8 +356,9 @@ AddExpr    = MulExpr { AddOp MulExpr } .
 MulExpr    = SignExpr { MulOp SignExpr } .
 SignExpr   = [ '+' | '-' | 'BNOT' ] PowExpr .
 PowExpr    = Primary [ '^' SignExpr ] .
-Primary    = Literal | '(' Expression ')' | Designator .
+Primary    = Literal | '(' Expression ')' | AddrValue | Designator .
 
+AddrValue  = '@' IDENTIFIER .          (* the procedure value of a named PROC *)
 Designator = IDENTIFIER { Selector } .
 Selector   = '(' [ ExprList ] ')'      (* array or vector index, or call args *)
            | '.' IDENTIFIER .          (* record field *)
@@ -350,6 +371,11 @@ MulOp = '*' | '/' | 'MOD' | 'DIV'
 
 `=` is assignment only in statement position; inside an expression it is the
 equality operator. `DIV` is integer division; `/` produces a `FLOAT`.
+
+`@name` yields the procedure value of a named `PROC` (a code pointer), a value
+of the matching `PROC(...)` type. It is the one use of `@`. A `Selector` call on
+a procedure-typed designator, `cb(args)`, is an indirect call through the value
+rather than a call to a routine of that name.
 
 | Level | Operators | Associativity |
 |-------|-----------|---------------|
@@ -395,12 +421,34 @@ value is computed before any store, so `x, y = y, x` swaps.
 ## Runtime faults
 
 A few conditions stop the program with a message on standard error and a nonzero
-exit status: a vector index outside `0 .. COUNT(v) - 1`, and an integer `DIV` or
-`MOD` by zero. An array index is not range-checked, so an out-of-range array
-subscript reads or writes outside the array and its effect is undefined; keep an
-index within its declared bound. A `FLOAT` divided by zero is not a fault (see
-Operand types and results). A program that reaches `END`, or runs off the end of
-its module-scope statements, exits with status 0.
+exit status: a vector index outside `0 .. COUNT(v) - 1`, an integer `DIV` or
+`MOD` by zero, and, while range checking is on, a fixed-array subscript outside
+its declared bound (see Metacommands). A `FLOAT` divided by zero is not a fault
+(see Operand types and results). A program that reaches `END`, or runs off the
+end of its module-scope statements, exits with status 0.
+
+## Metacommands
+
+A metacommand is a compile-time directive on its own line, written with a
+leading `$`. It is not a statement and produces no code; it sets a compiler
+option from the point where it appears. The effect is positional: it governs the
+text that follows it until the next matching directive or the end of the module,
+the way a Pascal `{$R+}`/`{$R-}` pair does. A metacommand may appear anywhere a
+statement may, inside a routine or at module scope.
+
+```basic
+$CHECK BOUNDS OFF          ' no range checks from here on
+$CHECK BOUNDS ON           ' range checks again
+```
+
+`$CHECK BOUNDS ON` and `$CHECK BOUNDS OFF` turn fixed-array subscript range
+checking on or off. It is on by default. While it is on, an index outside a
+declared dimension stops the program with a message on standard error, as
+described in Runtime faults. Turning it off removes the check, so an out-of-range
+subscript then reads or writes outside the array and its effect is undefined;
+turn it off only around a loop you have already proven stays in bounds, and turn
+it back on afterward. The directive does not affect vectors, whose length is
+known only at run time and which are always range-checked.
 
 ## Core built-in functions
 

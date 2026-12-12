@@ -97,6 +97,11 @@ self.onmessage = function (ev) {
               return [{ name: archiveName(msg.archive), bytes: ar }];
           })
         : Promise.all(runtime.map(function (rt) {
+              // a runtime input is either inline bytes (a staged unit archive the
+              // page already fetched and gunzipped) or a url the worker fetches
+              if (rt.bytes)
+                  return Promise.resolve({ name: rt.name,
+                                           bytes: new Uint8Array(rt.bytes) });
               return Promise.resolve(getBytes(rt.url)).then(function (b) {
                   return { name: rt.name, bytes: b };
               });
@@ -107,13 +112,29 @@ self.onmessage = function (ev) {
         var mod = res[0];
         var rts = res[1];
         var files = {};
-        files[msg.objName] = new Uint8Array(msg.objBytes);
-        var names = [msg.objName];
+        var names = [];
+        // Either one object (single-file languages) or a set of objects (a
+        // multi-file project build, e.g. a whole compiler).
+        if (msg.objects) {
+            msg.objects.forEach(function (o) {
+                files[o.name] = new Uint8Array(o.bytes);
+                names.push(o.name);
+            });
+        } else {
+            files[msg.objName] = new Uint8Array(msg.objBytes);
+            names.push(msg.objName);
+        }
         rts.forEach(function (rt) {
             files[rt.name] = rt.bytes;
             names.push(rt.name);
         });
-        var argv = [msg.toolName, "-o", msg.outName].concat(names);
+        // --export-if-defined lets a program export an optional entry (e.g. the
+        // canvas frame callback skj_frame) without failing when it is absent.
+        var optexp = [];
+        (msg.exportsIfDefined || []).forEach(function (n) {
+            optexp.push("--export-if-defined", n);
+        });
+        var argv = [msg.toolName, "-o", msg.outName].concat(optexp).concat(names);
         var wasi = createWASI({
             args: argv,
             files: files,

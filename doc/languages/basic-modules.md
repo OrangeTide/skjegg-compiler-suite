@@ -202,12 +202,16 @@ symbol names case-sensitive.
   the wrong width or endianness rather than miscompiling a call. A module is per
   target, so a project builds `libgeom-rv32.a`, `libgeom-x86-64.a`, and so on.
 - `.module <Name>` gives the name used for qualified import.
-- Value classes are primitives only: `void`, `i8` `i16` `i32` `i64`, `f32` `f64`,
-  `str` (a BASIC string handle), and `handle <Type>` (an opaque exported type).
+- Value classes are primitives, an opaque handle, or a procedure value: `void`,
+  `i8` `i16` `i32` `i64`, `f32` `f64`, `str` (a BASIC string handle),
+  `handle <Type>` (an opaque exported type), and `proc ( <class>... )` (a
+  `PROC(...)` procedure value, carrying its own scalar parameter signature).
   BASIC's own types map on as `INT` to `i64`, `BYTE` to `i8`, `FLOAT` to `f64`,
-  `STRING` to `str`, and an opaque `TYPE` to `handle <Type>`. There are no
-  by-value records or arrays in a signature; aggregates cross as a handle with
-  accessors.
+  `STRING` to `str`, an opaque `TYPE` to `handle <Type>`, and `PROC(...)` to
+  `proc ( ... )`. There are no by-value records or arrays in a signature;
+  aggregates cross as a handle with accessors. A procedure value's own
+  parameters keep their native widths, so `INT` is `i64` inside a `proc` class
+  even on an `EXTERNAL` routine.
 - A handle names its opaque type, written `handle <Type>`, where `<Type>` is a
   `.type` declared in the same `.bmi`. The name makes the handle nominally typed:
   the importer rejects a call, assignment, or return that mixes two opaque types,
@@ -278,6 +282,20 @@ the native 64-bit `INT` (`i64`), so ordinary module calls are unaffected. The
 boundary handles only the primitives the C ABI passes by value; a pointer or struct
 argument stays on the C side behind an accessor that takes and returns handles and
 scalars, as `units/psx.bas` and `examples/psx/sprite_asset.c` show.
+
+A routine may take a procedure value, a `PROC(...)` parameter, so a C routine can
+register a BASIC callback: `EXPORT DECLARE PROC RequestFrame(cb AS PROC(FLOAT))
+EXTERNAL "c2d_request_frame"` lets `RequestFrame(@Draw)` hand the C side a code
+pointer it calls back, the way a drawing API drives a per-frame callback (see
+`doc/languages/basic.md`, procedure values). A procedure value is a bare code
+pointer, like a C function pointer. The BASIC callback is compiled to the native
+ABI, so its parameters cross as that target's native widths (a BASIC `INT` stays
+64-bit here, unlike a direct `EXTERNAL INT` argument): a `PROC(...)` whose
+parameters are `FLOAT` or other pointer-free scalars matches a C callback
+cleanly. A `PROC(...)` parameter is a module value class, written in the `.bmi`
+as the `proc` class carrying its own scalar signature, so an exported routine may
+take one. The BASIC `Canvas` module (`pages/playground/canvas.bas`) exports its
+`RequestFrame` this way.
 
 ## Linking and dead code
 
