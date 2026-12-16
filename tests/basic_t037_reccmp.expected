@@ -1,0 +1,10 @@
+eq=1
+ne=0
+str_ne=0
+flt_ne=0
+byte_ne=0
+int_ne=0
+rec=7 200 1.25 hi
+velem_eq=1
+velem_ne=0
+velem=42 200 1.25 hi

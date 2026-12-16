@@ -27,6 +27,7 @@ typedef enum {
 
     /* Punctuation and operators. */
     TK_LPAREN, TK_RPAREN,
+    TK_LBRACE, TK_RBRACE,   /* '{' '}' : a DIM array initializer list */
     TK_COMMA, TK_SEMI, TK_COLON,
     TK_DOT,
     TK_EQ,          /* '=' : assignment or equality by context */
@@ -60,6 +61,15 @@ typedef enum {
     /* module system (doc/languages/basic-modules.md); appended so the existing
        keyword ids keep their values. */
     KW_MODULE, KW_EXPORT, KW_IMPORT, KW_FROM, KW_EXTERNAL,
+
+    /* associative arrays (MAP OF K TO V); appended to keep earlier ids fixed. */
+    KW_MAP, KW_HASKEY,
+
+    /* record composition. */
+    KW_EMBED,
+
+    /* heap pointers (REF <record>, NEW, FREE); REF already exists above. */
+    KW_NEW, KW_FREE,
 
     KW_COUNT_
 } Keyword;
@@ -101,7 +111,9 @@ enum node_kind {
                      file is a MODULE, NULL for a program */
     N_CONST,      /* an EXPORTed CONST: name; ival = folded value. A non-exported
                      CONST leaves no node (it folds at use). */
-    N_DIM,        /* name = variable; op = TY_DECL_*, a scalar declaration */
+    N_DIM,        /* name = variable; op = TY_DECL_*; a = array bounds (N_INT
+                     chain) or NULL; b = initializer values (N_INT chain,
+                     row-major for an array), INT/BYTE only, or NULL */
     N_ASSIGN,     /* name = target variable; a = value expression */
     N_PRINT,      /* a = item list; ival = 1 to suppress the trailing newline */
     N_PRINTITEM,  /* ival = PI_* item kind; op = separator after it (TK_SEMI,
@@ -143,6 +155,8 @@ enum node_kind {
     N_PARAM,      /* name; op = TY_DECL_* */
     N_RETURN,     /* a = return expression, or NULL in a PROC */
     N_CALL,       /* name; a = argument expression list (chained by ->next) */
+    N_METHOD,     /* a method call recv.name(args): name = method; a = receiver
+                     designator; b = argument list (chained by ->next) */
     N_IMPORT,     /* an imported FN/PROC from another module; imp = its bmi_sym.
                      Registered as an external routine; CONST imports fold at
                      parse time and leave no node. */
@@ -154,6 +168,11 @@ enum node_kind {
     /* ---- records ---- */
     N_TYPE,       /* name; a = field list (N_PARAM nodes) */
     N_FIELD,      /* name = field; a = base designator (N_VAR record variable) */
+
+    /* ---- heap pointers ---- */
+    N_NEW,        /* NEW <Type> : allocate a zeroed heap record; sval = type name.
+                     Yields a REF pointer (a TY_HANDLE value of that record type) */
+    N_FREE,       /* FREE p : release a heap record; a = pointer designator */
 
     /* ---- vectors ---- */
     N_APPEND,     /* a = vector N_VAR; b = value expression */
@@ -167,6 +186,7 @@ enum node_kind {
 /* Built-in function ids for an N_BUILTIN node. */
 enum {
     BF_LEN, BF_ASC, BF_INSTR, BF_COUNT, /* -> INT (COUNT is a vector's length) */
+    BF_HASKEY,                          /* -> INT: HASKEY(map, key) is 1 or 0 */
     BF_CHR, BF_STR,                    /* -> STRING */
     BF_LEFT, BF_RIGHT, BF_MID,
     BF_UCASE, BF_LCASE,
@@ -200,7 +220,8 @@ enum { WI_VALUE, WI_RANGE, WI_REL };
 /* Declared type for an N_DIM / N_PARAM / FN-return op field. TY_DECL_RECORD
    names a record type whose name is carried in the node's sval. */
 enum { TY_DECL_INT, TY_DECL_FLOAT, TY_DECL_BYTE, TY_DECL_STRING, TY_DECL_RECORD,
-       TY_DECL_VECTOR, TY_DECL_PROC };
+       TY_DECL_VECTOR, TY_DECL_PROC, TY_DECL_MAP,
+       TY_DECL_REF /* a REF <record> heap pointer; the record name is in sval */ };
 
 /* AST operator ids for N_BINOP's op field. These have their own numbering,
    independent of TokenKind and Keyword, so the AST never conflates two lexer
@@ -226,6 +247,10 @@ struct node {
     int           velem;   /* N_DIM/N_PARAM/N_FIELD: the VECTOR element's TY_DECL_*
                               when op == TY_DECL_VECTOR (sval names the element
                               record when that element is a record) */
+    int           mkey;    /* N_DIM/N_PARAM with op == TY_DECL_MAP: the key's
+                              TY_DECL_* (INT or STRING) */
+    int           mval;    /* ... and the value's TY_DECL_* (INT/FLOAT/BYTE/
+                              STRING) */
     long          ival;    /* N_INT value; N_PRINT newline-suppress flag */
     double        fval;    /* N_FLT value */
     char         *name;    /* N_DIM/N_ASSIGN/N_VAR identifier */
@@ -234,7 +259,9 @@ struct node {
     struct bmi_sym *imp;   /* N_IMPORT: the imported routine's interface */
     char         *link;    /* N_PROC/N_FN: the C symbol of an EXTERNAL
                               declaration (bodyless, binds to a foreign routine),
-                              or NULL for an ordinary routine */
+                              or the mangled symbol of a method, else NULL */
+    char         *recv;    /* N_PROC/N_FN: the receiver record type name when the
+                              routine is a method, else NULL */
     struct node  *ptype;   /* N_DIM/N_PARAM with op == TY_DECL_PROC: the
                               N_PROCTYPE node holding the procedure type's
                               parameter list */

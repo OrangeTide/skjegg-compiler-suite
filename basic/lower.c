@@ -30,7 +30,7 @@
    checked structurally (same parameter types) on assignment, argument passing,
    and an indirect call. */
 enum { TY_INT, TY_FLOAT, TY_BYTE, TY_STRING, TY_RECORD, TY_HANDLE, TY_VECTOR,
-       TY_PROC };
+       TY_PROC, TY_MAP };
 
 /* Pointer width follows the target (ir/target.h): LP64 on x86-64/arm64, ILP32 on
    ColdFire/rv32/MIPS. A pointer value (STRING or HANDLE handle, a record/array
@@ -63,8 +63,10 @@ static int            temp_i64_cap;
 /* A record type: ordered scalar fields with byte offsets, and the total size. */
 struct rfield {
     const char *name;
-    int         ty;             /* scalar field type */
+    int         ty;             /* scalar field type (TY_HANDLE for a REF field) */
     int         offset;
+    int         is_ref;         /* 1: a REF <record> pointer field (pointer-width) */
+    int         rec;            /* the REF field's target record index, else -1 */
 };
 struct rec_type {
     const char   *name;
@@ -84,6 +86,11 @@ struct rec_type {
                                    values are handles. A local one has fields and
                                    a known size (so a constructor can heap-allocate
                                    it); an imported one has neither. */
+    int           nembed;       /* embedded types (EMBED T), for upcast and method
+                                   promotion; their fields are also flattened into
+                                   fields[] with promoted names and adjusted
+                                   offsets */
+    struct { int rec; int offset; } embeds[8];
 };
 static struct rec_type *rec_tbl;
 static int              nrec, rec_cap;
@@ -104,9 +111,19 @@ struct var {
                                    element type and elem_size its byte width */
     int         elem_rec;       /* element record index when a vector's element
                                    type is TY_RECORD, else -1 */
+    int         is_map;         /* slot holds a map handle */
+    int         map_keykind;    /* map key: 0 = INT, 1 = STRING */
+    int         map_valty;      /* map value's TY_* */
+    int         map_valsz;      /* map value's byte width */
     int         is_record;
     int         rec;            /* record type index (record only) */
-    int         is_ref;         /* slot holds a pointer (REF record parameter) */
+    int         is_ref;         /* slot holds a pointer (REF record parameter, or a
+                                   REF <record> heap-pointer variable) */
+    int         is_ptr;         /* a REF <record> heap pointer with value semantics:
+                                   it reads whole as its pointer, is assignable, and
+                                   compares to 0 (null) and to another pointer by
+                                   identity. A by-reference record parameter has
+                                   is_ref set but is_ptr clear. */
     int         is_global;      /* storage is a module-scope global at gsym, not a
                                    frame slot; every access uses gsym's address */
     char       *gsym;           /* the global's assembler symbol (is_global only) */
@@ -139,11 +156,15 @@ struct func_ent {
     int         param_rec[MAX_PARAMS];  /* record/opaque type index (record or
                                            handle param), else -1 */
     int         param_ref[MAX_PARAMS];  /* REF flag (record param) */
+    int         param_mapkey[MAX_PARAMS]; /* map key kind when param_ty is TY_MAP */
+    int         param_mapval[MAX_PARAMS]; /* map value TY_* when param_ty is TY_MAP */
     int         param_i32[MAX_PARAMS];  /* a foreign (EXTERNAL/imported) routine's
                                            INT parameter that crosses at the C
                                            `int` width: narrow the arg to 32 bits */
     int         ret_i32;                /* likewise for the FN result: widen the
                                            32-bit return to INT */
+    int         recv_rec;               /* method receiver's rec index, or -1 for
+                                           an ordinary (non-method) routine */
 };
 static struct func_ent *func_tbl;
 static int              nfunc, func_cap;
@@ -157,6 +178,8 @@ static int              nfunc, func_cap;
 struct proc_type {
     int nparams;
     int param_ty[MAX_PTYPE_PARAMS];     /* TY_INT/TY_FLOAT/TY_BYTE/TY_STRING */
+    int ret_ty;                         /* -1 = a void PROC value; else the FN
+                                           pointer's return TY_* */
 };
 static struct proc_type *ptype_tbl;
 static int               nptype, ptype_cap;
@@ -167,10 +190,10 @@ static int decl_to_ty(int decl);
    already present returns its existing index, so structural equality is index
    equality. */
 static int
-ptype_intern(int nparams, const int *param_ty)
+ptype_intern(int nparams, const int *param_ty, int ret_ty)
 {
     for (int i = 0; i < nptype; i++) {
-        if (ptype_tbl[i].nparams != nparams)
+        if (ptype_tbl[i].nparams != nparams || ptype_tbl[i].ret_ty != ret_ty)
             continue;
         int same = 1;
         for (int k = 0; k < nparams; k++)
@@ -188,6 +211,7 @@ ptype_intern(int nparams, const int *param_ty)
             die("oom");
     }
     ptype_tbl[nptype].nparams = nparams;
+    ptype_tbl[nptype].ret_ty = ret_ty;
     for (int k = 0; k < nparams; k++)
         ptype_tbl[nptype].param_ty[k] = param_ty[k];
     return nptype++;
@@ -207,7 +231,9 @@ ptype_from_node(struct node *pt, int line)
             die("line %d: a PROC(...) type has too many parameters", line);
         tys[np++] = decl_to_ty(pm->op);
     }
-    return ptype_intern(np, tys);
+    /* pt->op < 0 for a void PROC(...) value; otherwise an FN(...) AS ret
+       function pointer, pt->op being the return TY_DECL_*. */
+    return ptype_intern(np, tys, pt->op < 0 ? -1 : decl_to_ty(pt->op));
 }
 
 static int rec_lookup(const char *name);
@@ -235,8 +261,8 @@ static struct func_ent *
 func_lookup(const char *name)
 {
     for (int i = 0; i < nfunc; i++)
-        if (strcmp(func_tbl[i].name, name) == 0)
-            return &func_tbl[i];
+        if (func_tbl[i].recv_rec < 0 && strcmp(func_tbl[i].name, name) == 0)
+            return &func_tbl[i];        /* ordinary routines only; methods differ */
     return NULL;
 }
 
@@ -247,9 +273,28 @@ func_register(struct node *n)
 {
     struct func_ent *f;
     int np = 0;
+    int recv_rec = -1;
 
-    if (func_lookup(n->name))
+    if (n->recv) {
+        recv_rec = rec_lookup(n->recv);
+        if (recv_rec < 0)
+            die("line %d: method receiver names unknown record type '%s'",
+                n->line, n->recv);
+        /* dedup a method by (receiver type, method name); a mangled symbol keeps
+           same-named methods on different types distinct in the object file */
+        for (int i = 0; i < nfunc; i++)
+            if (func_tbl[i].recv_rec == recv_rec &&
+                strcmp(func_tbl[i].name, n->name) == 0)
+                return;
+        if (!n->link) {
+            int m = snprintf(NULL, 0, "__bm_%s.%s", n->recv, n->name);
+            char *sym = arena_alloc(lower_arena, m + 1);
+            snprintf(sym, m + 1, "__bm_%s.%s", n->recv, n->name);
+            n->link = sym;
+        }
+    } else if (func_lookup(n->name)) {
         return;
+    }
     if (nfunc == func_cap) {
         func_cap = func_cap ? func_cap * 2 : 16;
         func_tbl = realloc(func_tbl, func_cap * sizeof(*func_tbl));
@@ -258,7 +303,8 @@ func_register(struct node *n)
     }
     f = &func_tbl[nfunc++];
     f->name = n->name;
-    f->link = n->link ? n->link : n->name;   /* an EXTERNAL decl binds a C symbol */
+    f->recv_rec = recv_rec;
+    f->link = n->link ? n->link : n->name;   /* EXTERNAL C symbol, or method mangle */
     f->is_fn = (n->kind == N_FN);
     f->ret_ty = f->is_fn ? fn_ret_ty(n) : -1;
     /* fn_ret_ty has already resolved and validated the return type name, so the
@@ -269,8 +315,11 @@ func_register(struct node *n)
     if (f->ret_ty == TY_VECTOR && n->is_export)
         die("line %d: an exported FN cannot return a VECTOR", n->line);
     /* an EXTERNAL routine crosses INT at the C `int` width (i32); a BASIC-to-BASIC
-       routine keeps the native 64-bit INT */
-    f->ret_i32 = (n->link && n->kind == N_FN && n->op == TY_DECL_INT);
+       routine keeps the native 64-bit INT. A method also carries a link symbol
+       (its mangled name) but is an ordinary BASIC routine, so key the i32 rule on
+       a true EXTERNAL binding (a link with no receiver), not on n->link alone. */
+    int is_ext = n->link && !n->recv;
+    f->ret_i32 = (is_ext && n->kind == N_FN && n->op == TY_DECL_INT);
     for (struct node *pm = n->a; pm; pm = pm->next) {
         if (np >= MAX_PARAMS)
             die("line %d: routine '%s' has too many parameters",
@@ -301,6 +350,18 @@ func_register(struct node *n)
                 f->param_rec[np] = ri;
                 f->param_ref[np] = 1;
             }
+        } else if (pm->op == TY_DECL_REF) {
+            /* a REF <record> heap pointer, passed by value as a pointer-width
+               token (an integer-register argument, like an opaque handle) */
+            int ri = rec_lookup(pm->sval);
+            if (ri < 0)
+                die("line %d: unknown record type '%s'", n->line, pm->sval);
+            if (n->is_export)
+                die("line %d: an exported routine cannot take a REF pointer "
+                    "parameter", n->line);
+            f->param_ty[np] = TY_HANDLE;
+            f->param_rec[np] = ri;
+            f->param_ref[np] = 0;
         } else if (pm->op == TY_DECL_VECTOR) {
             /* a vector passes by reference (its handle); it is not a module
                value class, so an exported routine cannot take one */
@@ -310,6 +371,17 @@ func_register(struct node *n)
             f->param_ty[np] = TY_VECTOR;
             f->param_rec[np] = -1;
             f->param_ref[np] = 0;
+        } else if (pm->op == TY_DECL_MAP) {
+            /* a map passes by reference (its handle), like a vector; it is not
+               a module value class, so an exported routine cannot take one */
+            if (n->is_export)
+                die("line %d: an exported routine cannot take a MAP parameter",
+                    n->line);
+            f->param_ty[np] = TY_MAP;
+            f->param_rec[np] = -1;
+            f->param_ref[np] = 0;
+            f->param_mapkey[np] = (pm->mkey == TY_DECL_STRING) ? 1 : 0;
+            f->param_mapval[np] = decl_to_ty(pm->mval);
         } else if (pm->op == TY_DECL_PROC) {
             /* a procedure value: a pointer-width code pointer. The .bmi encodes
                it as a "proc" class carrying its scalar signature, so an exported
@@ -322,7 +394,7 @@ func_register(struct node *n)
             f->param_ty[np] = decl_to_ty(pm->op);
             f->param_rec[np] = -1;
             f->param_ref[np] = 0;
-            f->param_i32[np] = (n->link && pm->op == TY_DECL_INT);
+            f->param_i32[np] = (is_ext && pm->op == TY_DECL_INT);
         }
         np++;
     }
@@ -387,6 +459,7 @@ func_register_import(const char *key, struct bmi_sym *s, const char *qual)
     f = &func_tbl[nfunc++];
     f->name = key;
     f->link = s->link;
+    f->recv_rec = -1;                   /* imports are never methods */
     f->is_fn = (s->kind == BMI_FUNC);
     f->ret_ty = f->is_fn ? bmi_class_to_ty(s->ret) : -1;
     /* A handle param/return names its opaque type in the .bmi; resolve it to the
@@ -411,7 +484,7 @@ func_register_import(const char *key, struct bmi_sym *s, const char *qual)
             for (k = 0; k < s->param_proc_n[i]; k++)
                 tys[k] = bmi_class_to_ty(s->param_proc[i][k]);
             f->param_ty[i] = TY_PROC;
-            f->param_rec[i] = ptype_intern(s->param_proc_n[i], tys);
+            f->param_rec[i] = ptype_intern(s->param_proc_n[i], tys, -1);
             f->param_ref[i] = 0;
             f->param_i32[i] = 0;
             continue;
@@ -697,6 +770,21 @@ var_declare_vector(const char *name, int elem_ty, int elem_rec, int line)
     place_var(v, BAS_PTR_BYTES);
 }
 
+/* Declare a map variable or parameter: its slot holds a map handle, like a
+   vector. keykind is 0 (INT) or 1 (STRING); valty is the value's TY_*. A value
+   sits in an 8-byte slot (INT/FLOAT/BYTE) or a pointer-width slot (STRING). */
+static void
+var_declare_map(const char *name, int keykind, int valty, int line)
+{
+    struct var *v = var_new(name, line);
+    v->ty = TY_MAP;
+    v->is_map = 1;
+    v->map_keykind = keykind;
+    v->map_valty = valty;
+    v->map_valsz = (valty == TY_STRING) ? BAS_PTR_BYTES : 8;
+    place_var(v, BAS_PTR_BYTES);
+}
+
 /* Declare a procedure-value variable or parameter: its slot holds a pointer-width
    code pointer. ty is TY_PROC and rec carries the ptype_tbl signature index, so
    assignment and an indirect call can type-check structurally. */
@@ -733,6 +821,25 @@ rec_field(struct rec_type *r, const char *name)
     return NULL;
 }
 
+/* The byte offset at which `target` sits inside `outer` as an embedded type,
+   searched transitively; 0 when they are the same type, or -1 when target is
+   not embedded in outer. Lets a record that EMBEDs T be passed where T (or a
+   REF T) is expected, with the base adjusted to the embedded part. */
+static int
+embed_offset(int outer, int target)
+{
+    if (outer == target)
+        return 0;
+    if (outer < 0 || target < 0)
+        return -1;
+    for (int i = 0; i < rec_tbl[outer].nembed; i++) {
+        int sub = embed_offset(rec_tbl[outer].embeds[i].rec, target);
+        if (sub >= 0)
+            return rec_tbl[outer].embeds[i].offset + sub;
+    }
+    return -1;
+}
+
 /* Register a record type, laying out its fields with natural alignment (8 for
    INT/FLOAT, 4 for STRING, 1 for BYTE) and rounding the size up to 8. */
 static void
@@ -753,19 +860,81 @@ rec_register(struct node *n)
     r->name = n->name;
     r->nfields = 0;
     r->align = 1;
+    r->nembed = 0;
     r->opaque = n->is_export;       /* an exported TYPE is opaque at the boundary */
     for (struct node *f = n->a; f; f = f->next) {
         int ty, sz;
+        if (f->op == TY_DECL_RECORD && f->ival) {   /* EMBED T */
+            int ti = rec_lookup(f->sval);
+            struct rec_type *t;
+            int embase;
+            if (ti < 0)
+                die("line %d: EMBED of unknown record type '%s'",
+                    n->line, f->sval);
+            t = &rec_tbl[ti];
+            if (t->opaque)
+                die("line %d: cannot EMBED the opaque type '%s'",
+                    n->line, f->sval);
+            off = align_up(off, t->align);
+            embase = off;
+            /* flatten the embedded type's (already flattened) fields in, with
+               promoted names and offsets shifted by the embed's base */
+            for (int j = 0; j < t->nfields; j++) {
+                if (r->nfields >= (int)(sizeof(r->fields) / sizeof(r->fields[0])))
+                    die("line %d: record '%s' has too many fields",
+                        n->line, n->name);
+                r->fields[r->nfields].name = t->fields[j].name;
+                r->fields[r->nfields].ty = t->fields[j].ty;
+                r->fields[r->nfields].offset = embase + t->fields[j].offset;
+                r->fields[r->nfields].is_ref = t->fields[j].is_ref;
+                r->fields[r->nfields].rec = t->fields[j].rec;
+                r->nfields++;
+            }
+            if (r->nembed >= (int)(sizeof(r->embeds) / sizeof(r->embeds[0])))
+                die("line %d: record '%s' has too many EMBEDs", n->line, n->name);
+            r->embeds[r->nembed].rec = ti;
+            r->embeds[r->nembed].offset = embase;
+            r->nembed++;
+            off = embase + t->size;
+            if (t->align > r->align)
+                r->align = t->align;
+            continue;
+        }
         if (f->op == TY_DECL_RECORD)
-            die("line %d: a nested record field is not yet supported", n->line);
+            die("line %d: a named nested record field is not yet supported",
+                n->line);
         if (r->nfields >= (int)(sizeof(r->fields) / sizeof(r->fields[0])))
             die("line %d: record '%s' has too many fields", n->line, n->name);
+        if (f->op == TY_DECL_REF) {         /* a REF <record> pointer field */
+            int ti = rec_lookup(f->sval);
+            /* resolve against the types registered so far; the enclosing type is
+               already in the table (added above), so a self-referential field
+               (a linked list or tree) resolves to itself */
+            if (ti < 0)
+                die("line %d: REF field '%s' names the undeclared record type "
+                    "'%s'; its target type must be declared earlier or be this "
+                    "same type", n->line, f->name, f->sval);
+            sz = BAS_PTR_BYTES;
+            off = align_up(off, sz);
+            r->fields[r->nfields].name = f->name;
+            r->fields[r->nfields].ty = TY_HANDLE;
+            r->fields[r->nfields].offset = off;
+            r->fields[r->nfields].is_ref = 1;
+            r->fields[r->nfields].rec = ti;
+            r->nfields++;
+            off += sz;
+            if (sz > r->align)
+                r->align = sz;
+            continue;
+        }
         ty = decl_to_ty(f->op);
         sz = elem_bytes(ty);
         off = align_up(off, sz);
         r->fields[r->nfields].name = f->name;
         r->fields[r->nfields].ty = ty;
         r->fields[r->nfields].offset = off;
+        r->fields[r->nfields].is_ref = 0;
+        r->fields[r->nfields].rec = -1;
         r->nfields++;
         off += sz;
         if (sz > r->align)
@@ -816,6 +985,12 @@ fn_ret_ty(struct node *def)
 
     if (def->op == TY_DECL_VECTOR)
         return TY_VECTOR;
+    if (def->op == TY_DECL_REF) {       /* FN ... AS REF T : returns a pointer */
+        ri = rec_lookup(def->sval);
+        if (ri < 0)
+            die("line %d: unknown record type '%s'", def->line, def->sval);
+        return TY_HANDLE;
+    }
     if (def->op != TY_DECL_RECORD)
         return decl_to_ty(def->op);
     ri = rec_lookup(def->sval);
@@ -912,6 +1087,16 @@ emit_store_ptr_at(int addr, int val)    /* store a pointer value to an address *
     struct ir_insn *ins = emit(BAS_LP64 ? IR_ST64 : IR_SW);
     ins->a = addr;
     ins->b = val;
+}
+
+static int
+emit_null_ptr(void)                     /* a null (0) pointer-width value */
+{
+    struct ir_insn *ins = emit(BAS_LP64 ? IR_LIC64 : IR_LIC);
+    ins->dst = new_temp();
+    ins->imm = 0;
+    mark_ptr(ins->dst);
+    return ins->dst;
 }
 
 /* The three access wrappers below pick a variable's storage: a frame slot for a
@@ -1054,6 +1239,16 @@ static struct val lower_field_read(struct node *n);
 static int        record_arg_addr(struct node *arg, int want_rec, int line);
 static int        as_i32(struct val v);
 static struct val int_from_i32(int c32);
+static int        lower_record_desig(struct node *d, int *rec_out);
+static int        node_record_type(struct node *d);
+static struct val lower_record_eq(struct node *n, int negate);
+static struct val lower_method_call(struct node *n);
+static struct val lower_new(struct node *n);
+static int        desig_rec_type(struct node *d);
+static int        node_is_ptr_expr(struct node *n);
+static int        lower_ptr_value(struct node *node, int want_rec, int line);
+static struct val lower_ptr_eq(struct node *n, int negate);
+static struct val lower_indirect_call(struct node *n, int vi);
 
 /* Emit each argument with the opcode its width needs: a FLOAT as IR_FARG, a
    64-bit INT as IR_ARG64, anything else as IR_ARG. */
@@ -1314,6 +1509,106 @@ lower_fcmp(int bop, int af, int bf)
 
 static int is_cmp(int op) { return op >= BOP_EQ && op <= BOP_GE; }
 
+/* The record type index when d denotes a by-value record (a record variable or
+   a record array/vector element), or -1. An opaque handle record and a
+   non-record both return -1, so whole-record '=' and PRINT apply only to
+   by-value records; handles and scalars keep their ordinary treatment. Emits no
+   IR: it only inspects the symbol table. */
+static int
+node_record_type(struct node *d)
+{
+    int vi;
+
+    if (d->kind == N_VAR) {
+        vi = var_find(d->name);
+        if (vi >= 0 && vars[vi].is_record && !vars[vi].is_ptr &&
+            !rec_tbl[vars[vi].rec].opaque)
+            return vars[vi].rec;        /* a REF pointer is not a whole record */
+    } else if (d->kind == N_CALL) {
+        vi = var_find(d->name);
+        if (vi >= 0 && vars[vi].ty == TY_RECORD &&
+            (vars[vi].is_vector || vars[vi].is_array) &&
+            vars[vi].elem_rec >= 0 && !rec_tbl[vars[vi].elem_rec].opaque)
+            return vars[vi].elem_rec;
+    }
+    return -1;
+}
+
+/* Lower a whole-record '=' (negate = 0) or '<>' (negate = 1): both sides are
+   by-value records of the same type, compared field by field. A scalar field
+   compares by value, a FLOAT field as a float, and a STRING field by its bytes;
+   the per-field results are AND-ed. Yields an INT 0/1. */
+static struct val
+lower_record_eq(struct node *n, int negate)
+{
+    int ra = node_record_type(n->a);
+    int rb = node_record_type(n->b);
+    int pa, pb, rca, rcb;
+    struct rec_type *r;
+    struct val acc;
+    struct ir_insn *ins;
+
+    if (ra < 0 || rb < 0)
+        die("line %d: a record compares only with a record of the same type",
+            n->line);
+    if (ra != rb)
+        die("line %d: record comparison type mismatch", n->line);
+
+    pa = lower_record_desig(n->a, &rca);
+    pb = lower_record_desig(n->b, &rcb);
+    r = &rec_tbl[ra];
+    acc = lower_const64(1);
+    for (int i = 0; i < r->nfields; i++) {
+        struct rfield *f = &r->fields[i];
+        int oa = f->offset ? emit_addp(pa, lower_const32(f->offset)) : pa;
+        int ob = f->offset ? emit_addp(pb, lower_const32(f->offset)) : pb;
+        struct val va = load_scalar(oa, f->ty);
+        struct val vb = load_scalar(ob, f->ty);
+        struct val eq;
+
+        if (f->ty == TY_FLOAT) {
+            eq = lower_fcmp(BOP_EQ, va.temp, vb.temp);
+        } else if (f->ty == TY_STRING) {
+            int args[2], c32, c64, zero;
+            args[0] = va.temp;
+            args[1] = vb.temp;
+            c32 = emit_call_ret32("__basic_str_cmp", args, 2);
+            ins = emit(IR_SEXT64);
+            ins->dst = new_temp();
+            ins->a = c32;
+            mark_i64(ins->dst);
+            c64 = ins->dst;
+            zero = lower_const64(0).temp;    /* before the compare, not inline */
+            ins = emit(IR_CMP64EQ);
+            ins->dst = new_temp();
+            ins->a = c64;
+            ins->b = zero;
+            eq = bool_to_int(ins->dst);
+        } else {
+            ins = emit(IR_CMP64EQ);
+            ins->dst = new_temp();
+            ins->a = va.temp;
+            ins->b = vb.temp;
+            eq = bool_to_int(ins->dst);
+        }
+        ins = emit(IR_AND64);
+        ins->dst = new_temp();
+        ins->a = acc.temp;
+        ins->b = eq.temp;
+        mark_i64(ins->dst);
+        acc = (struct val){ ins->dst, TY_INT, -1 };
+    }
+    if (negate) {
+        int zero = lower_const64(0).temp;    /* before the compare, not inline */
+        ins = emit(IR_CMP64EQ);
+        ins->dst = new_temp();
+        ins->a = acc.temp;
+        ins->b = zero;
+        return bool_to_int(ins->dst);
+    }
+    return acc;
+}
+
 static struct val
 lower_expr(struct node *n)
 {
@@ -1335,6 +1630,9 @@ lower_expr(struct node *n)
     case N_FIELD:
         return lower_field_read(n);
 
+    case N_NEW:
+        return lower_new(n);
+
     case N_CALL: {
         /* name(args) is a function call, or an array index if the name is a
            declared variable rather than a routine. */
@@ -1347,22 +1645,33 @@ lower_expr(struct node *n)
             return r;
         }
         vi = var_find(n->name);
-        if (vi >= 0 && vars[vi].ty == TY_PROC)
-            die("line %d: a call through the procedure value '%s' has no value; "
-                "call it as a statement", n->line, n->name);
+        if (vi >= 0 && vars[vi].ty == TY_PROC) {
+            /* a call through a function pointer yields its result; a void PROC
+               value has none, so it is only a statement */
+            if (ptype_tbl[vars[vi].rec].ret_ty < 0)
+                die("line %d: a call through the procedure value '%s' has no "
+                    "value; call it as a statement", n->line, n->name);
+            return lower_indirect_call(n, vi);
+        }
         return lower_index_read(n);
     }
 
+    case N_METHOD: {
+        struct val r = lower_method_call(n);
+        if (r.ty < 0)
+            die("line %d: method '%s' is a PROC and has no value",
+                n->line, n->name);
+        return r;
+    }
+
     case N_ADDR: {
-        /* @name : the procedure value of a named PROC. It is a code pointer
-           (the routine's link symbol address), typed by the PROC's signature. */
+        /* @name : the code pointer of a named routine. A PROC yields a void
+           procedure value; an FN yields a function pointer that carries its
+           return type. The value is typed by the routine's signature. */
         struct func_ent *f = func_lookup(n->name);
-        int tys[MAX_PTYPE_PARAMS];
+        int tys[MAX_PTYPE_PARAMS], ret;
         if (!f)
             die("line %d: '@%s' names no routine", n->line, n->name);
-        if (f->is_fn)
-            die("line %d: '@%s' is an FN; only a PROC has a procedure value",
-                n->line, n->name);
         if (f->nparams > MAX_PTYPE_PARAMS)
             die("line %d: '@%s' has too many parameters for a procedure value",
                 n->line, n->name);
@@ -1373,8 +1682,18 @@ lower_expr(struct node *n)
                     "procedure value", n->line, n->name);
             else
                 tys[i] = f->param_ty[i];
+        /* an FN pointer carries its return type; a PROC value is void (-1). A
+           non-scalar FN return has no function-pointer form. */
+        ret = -1;
+        if (f->is_fn) {
+            if (f->ret_ty != TY_INT && f->ret_ty != TY_FLOAT &&
+                f->ret_ty != TY_BYTE && f->ret_ty != TY_STRING)
+                die("line %d: '@%s' returns a non-scalar, so it has no function "
+                    "pointer", n->line, n->name);
+            ret = f->ret_ty;
+        }
         return (struct val){ emit_lea_sym(f->link), TY_PROC,
-                             ptype_intern(f->nparams, tys) };
+                             ptype_intern(f->nparams, tys, ret) };
     }
 
     case N_VAR: {
@@ -1385,9 +1704,16 @@ lower_expr(struct node *n)
             die("line %d: the array '%s' needs an index", n->line, n->name);
         if (vars[vi].is_vector)         /* a bare vector yields its handle */
             return (struct val){ var_load_ptr(&vars[vi]), TY_VECTOR, -1 };
+        if (vars[vi].is_map)            /* a bare map yields its handle */
+            return (struct val){ var_load_ptr(&vars[vi]), TY_MAP, -1 };
         if (vars[vi].is_record) {
-            /* an opaque-type variable used whole yields its handle (the pointer
-               in its slot); a transparent record must be used through a field. */
+            /* a REF <record> pointer reads whole as the pointer it holds (a
+               handle of its target type); an opaque-type variable likewise
+               yields its handle; a transparent by-value record must be used
+               through a field. */
+            if (vars[vi].is_ptr)
+                return (struct val){ var_load_ptr(&vars[vi]), TY_HANDLE,
+                                     vars[vi].rec };
             if (!rec_tbl[vars[vi].rec].opaque)
                 die("line %d: the record '%s' needs a field", n->line, n->name);
             return (struct val){ var_load_ptr(&vars[vi]), TY_HANDLE,
@@ -1471,6 +1797,19 @@ lower_expr(struct node *n)
             return lower_short_circuit(n, 1);
         if (n->op == BOP_OR)
             return lower_short_circuit(n, 0);
+
+        /* REF pointer '=' / '<>': identity comparison (0 is null). Checked
+           before the whole-record compare, since a REF pointer is not a record
+           value, and before either side is lowered as a scalar. */
+        if ((n->op == BOP_EQ || n->op == BOP_NE) &&
+            (node_is_ptr_expr(n->a) >= 0 || node_is_ptr_expr(n->b) >= 0))
+            return lower_ptr_eq(n, n->op == BOP_NE);
+
+        /* whole-record '=' / '<>': a field-by-field compare, before either side
+           is lowered as a scalar (a record has no scalar value). */
+        if ((n->op == BOP_EQ || n->op == BOP_NE) &&
+            (node_record_type(n->a) >= 0 || node_record_type(n->b) >= 0))
+            return lower_record_eq(n, n->op == BOP_NE);
 
         a = lower_expr(n->a);
         b = lower_expr(n->b);
@@ -1689,10 +2028,57 @@ emit_calli_void(int fptr, int *args, int nargs)
     ins->call_void = 1;
 }
 
-/* Lower a call through a procedure value: `n` is an N_CALL whose name is a
-   PROC(...)-typed variable. The arguments are marshalled to the signature's
-   parameter types and the code pointer is called indirectly. */
-static void
+/* Value-returning indirect calls through a function pointer, mirroring the
+   direct emit_call_ret* helpers but taking the code pointer in ins->a. */
+static int
+emit_calli_ret64(int fptr, int *args, int nargs)
+{
+    struct ir_insn *ins;
+
+    emit_args(args, nargs);
+    ins = emit(IR_CALLI64);
+    ins->dst = new_temp();
+    ins->a = fptr;
+    ins->nargs = nargs;
+    mark_i64(ins->dst);
+    return ins->dst;
+}
+
+static int
+emit_calli_retptr(int fptr, int *args, int nargs)
+{
+    struct ir_insn *ins;
+
+    emit_args(args, nargs);
+    ins = emit(BAS_LP64 ? IR_CALLI64 : IR_CALLI);
+    ins->dst = new_temp();
+    ins->a = fptr;
+    ins->nargs = nargs;
+    mark_ptr(ins->dst);
+    return ins->dst;
+}
+
+static int
+emit_calli_retf(int fptr, int *args, int nargs)
+{
+    struct ir_insn *ins;
+
+    emit_args(args, nargs);
+    ins = emit(IR_FCALLI);
+    ins->dst = new_temp();
+    ins->a = fptr;
+    ins->nargs = nargs;
+    ins->imm = 0;                    /* double */
+    mark_float(ins->dst);
+    return ins->dst;
+}
+
+/* Lower a call through a procedure value or function pointer: `n` is an N_CALL
+   whose name is a PROC(...)- or FN(...)-typed variable. The arguments are
+   marshalled to the signature's parameter types and the code pointer is called
+   indirectly. Returns the result for an FN pointer, or {0, -1, -1} for a void
+   PROC value. */
+static struct val
 lower_indirect_call(struct node *n, int vi)
 {
     struct proc_type *pt = &ptype_tbl[vars[vi].rec];
@@ -1727,30 +2113,39 @@ lower_indirect_call(struct node *n, int vi)
         die("line %d: too few arguments in the call through '%s'",
             n->line, n->name);
     fptr = var_load_ptr(&vars[vi]);
-    emit_calli_void(fptr, args, nargs);
+    if (pt->ret_ty < 0) {
+        emit_calli_void(fptr, args, nargs);
+        return (struct val){ 0, -1, -1 };       /* a void PROC value */
+    }
+    if (pt->ret_ty == TY_FLOAT)
+        return (struct val){ emit_calli_retf(fptr, args, nargs), TY_FLOAT, -1 };
+    if (pt->ret_ty == TY_STRING)
+        return (struct val){ emit_calli_retptr(fptr, args, nargs), TY_STRING, -1 };
+    return (struct val){ emit_calli_ret64(fptr, args, nargs), TY_INT, -1 };
 }
 
 /* Lower a PROC or FN call. Each argument is coerced to its parameter's type
    (an INT promotes to a FLOAT parameter; a FLOAT into an integer parameter is
    an error). The result value carries the FN's return type, or ty = -1 for a
    PROC (which has no value). */
+/* Emit a call to a resolved routine f, lowering the argument chain `arglist`
+   against its parameters. Shared by a plain call and a method call (whose
+   receiver is prepended to arglist as a record REF argument). name and line are
+   for diagnostics. */
 static struct val
-lower_call(struct node *n)
+lower_call_resolved(struct func_ent *f, struct node *arglist,
+                    const char *name, int line)
 {
-    struct func_ent *f = func_lookup(n->name);
     int args[MAX_PARAMS];
     int nargs = 0;
 
-    if (!f)
-        die("line %d: call to undefined routine '%s'", n->line, n->name);
-
-    for (struct node *a = n->a; a; a = a->next) {
+    for (struct node *a = arglist; a; a = a->next) {
         struct val v;
         if (nargs >= f->nparams)
-            die("line %d: too many arguments to '%s'", n->line, n->name);
+            die("line %d: too many arguments to '%s'", line, name);
         if (f->param_ty[nargs] == TY_RECORD) {
             /* a record argument passes by reference: its address */
-            args[nargs] = record_arg_addr(a, f->param_rec[nargs], n->line);
+            args[nargs] = record_arg_addr(a, f->param_rec[nargs], line);
             nargs++;
             continue;
         }
@@ -1758,47 +2153,58 @@ lower_call(struct node *n)
         if (f->param_ty[nargs] == TY_STRING) {
             if (v.ty != TY_STRING)
                 die("line %d: argument %d of '%s' must be a STRING",
-                    n->line, nargs + 1, n->name);
+                    line, nargs + 1, name);
             args[nargs] = v.temp;               /* 32-bit handle */
         } else if (f->param_ty[nargs] == TY_HANDLE) {
             if (v.ty != TY_HANDLE)
                 die("line %d: argument %d of '%s' must be a handle (an opaque "
-                    "TYPE value)", n->line, nargs + 1, n->name);
+                    "TYPE value)", line, nargs + 1, name);
             if (v.rec != f->param_rec[nargs])
                 die("line %d: argument %d of '%s' is a %s handle but the "
-                    "parameter is a %s handle", n->line, nargs + 1, n->name,
+                    "parameter is a %s handle", line, nargs + 1, name,
                     handle_type_name(v.rec),
                     handle_type_name(f->param_rec[nargs]));
             args[nargs] = v.temp;               /* opaque handle, pointer-width */
         } else if (f->param_ty[nargs] == TY_VECTOR) {
             if (v.ty != TY_VECTOR)
                 die("line %d: argument %d of '%s' must be a vector",
-                    n->line, nargs + 1, n->name);
+                    line, nargs + 1, name);
             args[nargs] = v.temp;               /* vector handle, pointer-width */
+        } else if (f->param_ty[nargs] == TY_MAP) {
+            int avi = a->kind == N_VAR ? var_find(a->name) : -1;
+            if (v.ty != TY_MAP)
+                die("line %d: argument %d of '%s' must be a map",
+                    line, nargs + 1, name);
+            if (avi >= 0 && vars[avi].is_map &&
+                (vars[avi].map_keykind != f->param_mapkey[nargs] ||
+                 vars[avi].map_valty != f->param_mapval[nargs]))
+                die("line %d: argument %d of '%s' is a map of a different key "
+                    "or value type", line, nargs + 1, name);
+            args[nargs] = v.temp;               /* map handle, pointer-width */
         } else if (f->param_ty[nargs] == TY_PROC) {
             if (v.ty != TY_PROC)
                 die("line %d: argument %d of '%s' must be a procedure value",
-                    n->line, nargs + 1, n->name);
+                    line, nargs + 1, name);
             if (v.rec != f->param_rec[nargs])
                 die("line %d: argument %d of '%s' is a procedure value of a "
-                    "different signature", n->line, nargs + 1, n->name);
+                    "different signature", line, nargs + 1, name);
             args[nargs] = v.temp;               /* code pointer, pointer-width */
         } else if (f->param_ty[nargs] == TY_FLOAT) {
             if (v.ty == TY_STRING)
                 die("line %d: argument %d of '%s' is a STRING but the parameter "
-                    "is FLOAT", n->line, nargs + 1, n->name);
+                    "is FLOAT", line, nargs + 1, name);
             args[nargs] = to_float(v);          /* promote INT, pass FLOAT */
         } else {
             if (v.ty != TY_INT && v.ty != TY_BYTE)
                 die("line %d: argument %d of '%s' does not match the integer "
-                    "parameter", n->line, nargs + 1, n->name);
+                    "parameter", line, nargs + 1, name);
             /* a foreign i32 parameter takes a 32-bit arg; a native INT stays i64 */
             args[nargs] = f->param_i32[nargs] ? as_i32(v) : v.temp;
         }
         nargs++;
     }
     if (nargs != f->nparams)
-        die("line %d: too few arguments to '%s'", n->line, n->name);
+        die("line %d: too few arguments to '%s'", line, name);
 
     if (!f->is_fn) {
         emit_call(f->link, args, nargs);
@@ -1819,6 +2225,56 @@ lower_call(struct node *n)
     if (f->ret_i32)
         return int_from_i32(emit_call_ret32(f->link, args, nargs));
     return (struct val){ emit_call_ret64(f->link, args, nargs), TY_INT, -1 };
+}
+
+static struct val
+lower_call(struct node *n)
+{
+    struct func_ent *f = func_lookup(n->name);
+
+    if (!f)
+        die("line %d: call to undefined routine '%s'", n->line, n->name);
+    return lower_call_resolved(f, n->a, n->name, n->line);
+}
+
+/* Find a method named `name` on record type `rrec`, searching the type and its
+   embedded types (transitively), so a method of an embedded type is callable on
+   the outer record. Returns the func_ent, or NULL. */
+static struct func_ent *
+method_lookup(int rrec, const char *name)
+{
+    for (int i = 0; i < nfunc; i++)
+        if (func_tbl[i].recv_rec >= 0 &&
+            strcmp(func_tbl[i].name, name) == 0 &&
+            embed_offset(rrec, func_tbl[i].recv_rec) >= 0)
+            return &func_tbl[i];
+    return NULL;
+}
+
+/* Lower a method call recv.name(args): the receiver passes by reference as the
+   first argument (adjusted to the method's receiver type when it is embedded),
+   then the explicit arguments. Reuses the call machinery by prepending the
+   receiver node to the argument list. */
+static struct val
+lower_method_call(struct node *n)
+{
+    int rrec = node_record_type(n->a);
+    struct func_ent *f;
+    struct node *recv = n->a, *oldnext;
+    struct val r;
+
+    if (rrec < 0)
+        die("line %d: '.%s(...)' is called on something that is not a record",
+            n->line, n->name);
+    f = method_lookup(rrec, n->name);
+    if (!f)
+        die("line %d: record '%s' has no method '%s'",
+            n->line, rec_tbl[rrec].name, n->name);
+    oldnext = recv->next;
+    recv->next = n->b;                  /* receiver, then the explicit args */
+    r = lower_call_resolved(f, recv, n->name, n->line);
+    recv->next = oldnext;
+    return r;
 }
 
 /* Count the arguments on a builtin's argument chain. */
@@ -1901,12 +2357,37 @@ lower_builtin(struct node *n)
     case BF_COUNT: {
         int vi, h;
         if (nargs != 1 || !n->a || n->a->kind != N_VAR)
-            die("line %d: COUNT takes one vector", n->line);
+            die("line %d: COUNT takes one vector or map", n->line);
         vi = var_find(n->a->name);
-        if (vi < 0 || !vars[vi].is_vector)
-            die("line %d: COUNT needs a vector", n->line);
+        if (vi < 0 || (!vars[vi].is_vector && !vars[vi].is_map))
+            die("line %d: COUNT needs a vector or map", n->line);
         h = var_load_ptr(&vars[vi]);
-        return int_from_i32(emit_call_ret32("__basic_vec_count", &h, 1));
+        return int_from_i32(emit_call_ret32(vars[vi].is_map
+                                            ? "__basic_map_count"
+                                            : "__basic_vec_count", &h, 1));
+    }
+
+    case BF_HASKEY: {
+        int vi, args[2];
+        struct val k;
+        struct var *v;
+        if (nargs != 2 || !n->a || n->a->kind != N_VAR)
+            die("line %d: HASKEY takes a map and a key", n->line);
+        vi = var_find(n->a->name);
+        if (vi < 0 || !vars[vi].is_map)
+            die("line %d: HASKEY needs a map", n->line);
+        v = &vars[vi];
+        args[0] = var_load_ptr(v);
+        k = lower_expr(n->a->next);
+        args[1] = k.temp;
+        if (v->map_keykind == 1) {
+            if (k.ty != TY_STRING)
+                die("line %d: this map's key is a STRING", n->line);
+            return int_from_i32(emit_call_ret32("__basic_map_has_s", args, 2));
+        }
+        if (k.ty != TY_INT && k.ty != TY_BYTE)
+            die("line %d: this map's key is an INT", n->line);
+        return int_from_i32(emit_call_ret32("__basic_map_has_i", args, 2));
     }
 
     case BF_ASC:
@@ -2310,6 +2791,67 @@ store_scalar(int addr, int ety, struct val v, int line, const char *what)
     }
 }
 
+/* Find a module-scope global by its assembler symbol, for attaching a DIM
+   initializer image to the blob place_var just emitted. */
+static struct ir_global *
+find_global(const char *sym)
+{
+    for (struct ir_global *g = cur_prog->globals; g; g = g->next)
+        if (strcmp(g->name, sym) == 0)
+            return g;
+    return NULL;
+}
+
+/* A DIM initializer (INT/BYTE scalar or array). The parser folded each value to
+   an N_INT and chained them on n->b, row-major for an array. A module-scope
+   global gets a baked data image (an ir_init chunk list over the blob); a local
+   gets a run of stores, emitted after its zero-fill so they are not wiped. An
+   array element is esz bytes (1 for BYTE, 8 for INT); a scalar sits in an
+   8-byte slot. Fewer values than the array holds leaves the rest zero; more is
+   an error, caught in parse count terms here. */
+static void
+lower_dim_init(struct node *n, struct var *v)
+{
+    int esz = v->is_array ? v->elem_size : 8;
+    int count = 1, given = 0;
+    struct node *e;
+
+    if (v->ty != TY_INT && v->ty != TY_BYTE)
+        die("line %d: only INT and BYTE variables take an initializer", n->line);
+    if (v->is_array)
+        for (int i = 0; i < v->ndims; i++)
+            count *= v->dims[i];
+    for (e = n->b; e; e = e->next)
+        given++;
+    if (given > count)
+        die("line %d: %d initializer values for %d element(s)",
+            n->line, given, count);
+
+    if (v->is_global) {
+        struct ir_global *g = find_global(v->gsym);
+        struct ir_init **tail = &g->inits;
+        int i = 0;
+        for (e = n->b; e; e = e->next, i++) {
+            struct ir_init *pc = arena_zalloc(lower_arena, sizeof(*pc));
+            pc->offset = i * esz;
+            pc->size = esz;
+            pc->ival = v->ty == TY_BYTE ? (e->ival & 0xff) : e->ival;
+            *tail = pc;
+            tail = &pc->next;
+        }
+    } else {
+        int base = var_ptr_addr(v);
+        int i = 0;
+        for (e = n->b; e; e = e->next, i++) {
+            int addr = i ? emit_addp(base, lower_const32(i * esz)) : base;
+            struct val val = lower_const64(v->ty == TY_BYTE
+                                           ? (e->ival & 0xff) : e->ival);
+            val.ty = v->ty;
+            store_scalar(addr, v->ty, val, n->line, "the initializer");
+        }
+    }
+}
+
 /* ---- arrays ---- */
 
 /* Emit a range check on a fixed array's subscript: fault unless 0 <= idx < dim.
@@ -2404,7 +2946,35 @@ lower_vec_elem_addr(struct var *v, struct node *args, int line)
     return emit_call_retptr("__basic_vec_elem", a, 2);
 }
 
-/* Read array or vector element n->name(n->a...). */
+/* The address of a map's value slot for m(key). put = 1 inserts a zeroed entry
+   when the key is absent (an assignment target); put = 0 returns the shared zero
+   when absent (a read), so a missing key reads as the value type's zero. */
+static int
+lower_map_slot(struct var *v, struct node *keynode, int put, int line)
+{
+    int h = var_load_ptr(v);
+    struct val k;
+    int args[2];
+    const char *fn;
+
+    if (!keynode || keynode->next)
+        die("line %d: a map takes one key", line);
+    k = lower_expr(keynode);
+    args[0] = h;
+    args[1] = k.temp;
+    if (v->map_keykind == 1) {              /* STRING key */
+        if (k.ty != TY_STRING)
+            die("line %d: this map's key is a STRING", line);
+        fn = put ? "__basic_map_put_s" : "__basic_map_get_s";
+    } else {                                /* INT key */
+        if (k.ty != TY_INT && k.ty != TY_BYTE)
+            die("line %d: this map's key is an INT", line);
+        fn = put ? "__basic_map_put_i" : "__basic_map_get_i";
+    }
+    return emit_call_retptr(fn, args, 2);
+}
+
+/* Read array, vector, or map element n->name(n->a...). */
 static struct val
 lower_index_read(struct node *n)
 {
@@ -2414,6 +2984,8 @@ lower_index_read(struct node *n)
     if (vi < 0)
         die("line %d: undefined '%s'", n->line, n->name);
     v = &vars[vi];
+    if (v->is_map)
+        return load_scalar(lower_map_slot(v, n->a, 0, n->line), v->map_valty);
     if (v->ty == TY_RECORD)
         die("line %d: a record element of '%s' is used through a field "
             "(%s(i).field) or copied whole, not read as a value",
@@ -2436,6 +3008,11 @@ lower_index_store(struct node *desig, struct val val, int line)
     if (vi < 0)
         die("line %d: undefined '%s'", line, desig->name);
     v = &vars[vi];
+    if (v->is_map) {
+        store_scalar(lower_map_slot(v, desig->a, 1, line), v->map_valty, val,
+                     line, desig->name);
+        return;
+    }
     if (v->is_vector) {
         store_scalar(lower_vec_elem_addr(v, desig->a, line), v->ty, val, line,
                      desig->name);
@@ -2489,6 +3066,27 @@ lower_record_desig(struct node *d, int *rec_out)
         return v->is_vector ? lower_vec_elem_addr(v, d->a, d->line)
                             : lower_elem_addr(v, d->a, d->line, d->rcheck);
     }
+    if (d->kind == N_FIELD) {                /* a REF field: dereference it */
+        int brec, base;
+        struct rfield *fld;
+        base = lower_record_desig(d->a, &brec);
+        fld = rec_field(&rec_tbl[brec], d->name);
+        if (!fld)
+            die("line %d: record '%s' has no field '%s'", d->line,
+                rec_tbl[brec].name, d->name);
+        if (!fld->is_ref)
+            die("line %d: field '%s' is not a REF pointer, so it cannot be "
+                "dereferenced", d->line, d->name);
+        *rec_out = fld->rec;
+        if (fld->offset != 0)
+            base = emit_addp(base, lower_const32(fld->offset));
+        return emit_load_ptr_at(base);      /* the pointer the REF field holds */
+    }
+    if (d->kind == N_NEW) {                  /* NEW T used directly as a record */
+        struct val v2 = lower_new(d);
+        *rec_out = v2.rec;
+        return v2.temp;
+    }
     die("line %d: expected a record", d->line);
     return 0;
 }
@@ -2497,7 +3095,7 @@ lower_record_desig(struct node *d, int *rec_out)
    returning the field's address and type. The base may be a record variable or
    an indexed record element (v(i).field). Fields are scalars (one level). */
 static int
-lower_field_addr(struct node *n, int *ty_out, int line)
+lower_field_addr(struct node *n, struct rfield **fld_out, int line)
 {
     int rec, addr;
     struct rfield *fld;
@@ -2510,7 +3108,8 @@ lower_field_addr(struct node *n, int *ty_out, int line)
     if (!fld)
         die("line %d: record '%s' has no field '%s'", line,
             rec_tbl[rec].name, n->name);
-    *ty_out = fld->ty;
+    if (fld_out)
+        *fld_out = fld;
 
     if (fld->offset != 0)
         addr = emit_addp(addr, lower_const32(fld->offset));
@@ -2520,9 +3119,14 @@ lower_field_addr(struct node *n, int *ty_out, int line)
 static struct val
 lower_field_read(struct node *n)
 {
-    int ety;
-    int addr = lower_field_addr(n, &ety, n->line);
-    return load_scalar(addr, ety);
+    struct rfield *fld;
+    int addr = lower_field_addr(n, &fld, n->line);
+
+    /* a REF field reads as its pointer (a handle of the field's target type); a
+       scalar field reads as its value. */
+    if (fld->is_ref)
+        return (struct val){ emit_load_ptr_at(addr), TY_HANDLE, fld->rec };
+    return load_scalar(addr, fld->ty);
 }
 
 /* The address of a record argument (a record variable or indexed record element
@@ -2531,10 +3135,14 @@ static int
 record_arg_addr(struct node *arg, int want_rec, int line)
 {
     int rec, addr = lower_record_desig(arg, &rec);
+    int off;
 
-    if (rec != want_rec)
+    if (rec == want_rec)
+        return addr;
+    off = embed_offset(rec, want_rec);      /* upcast: pass the embedded part */
+    if (off < 0)
         die("line %d: record argument is the wrong type", line);
-    return addr;
+    return off ? emit_addp(addr, lower_const32(off)) : addr;
 }
 
 /* Whole-record assignment dst = src (a block copy of the record bytes). The
@@ -2554,6 +3162,138 @@ lower_record_assign(struct var *dst, struct node *srcnode, int line)
     args[1] = sb;
     args[2] = nb;
     emit_call("__basic_blockcopy", args, 3);
+}
+
+/* ---- heap pointers (REF <record>, NEW, FREE) ---- */
+
+/* NEW <Type> : allocate a zeroed heap record and yield its pointer as a handle
+   of that record type. The runtime allocator returns zeroed storage (or 0 when
+   the heap is exhausted). */
+static struct val
+lower_new(struct node *n)
+{
+    int ri = rec_lookup(n->sval);
+    int szc, p;
+
+    if (ri < 0)
+        die("line %d: NEW names the unknown record type '%s'", n->line, n->sval);
+    if (rec_tbl[ri].opaque && rec_tbl[ri].nfields == 0)
+        die("line %d: NEW needs a record type with a known layout, not the "
+            "imported opaque type '%s'", n->line, n->sval);
+    szc = lower_const32(rec_tbl[ri].size);
+    p = emit_call_retptr("__basic_heap_alloc", &szc, 1);
+    return (struct val){ p, TY_HANDLE, ri };
+}
+
+/* The record type a designator refers to, dereferencing a REF pointer to its
+   target. Static (emits nothing); -1 when the node is not a record designator.
+   Unlike node_record_type, this follows REF pointers, so it answers "what record
+   type does p.next denote" for the pointer-expression test below. */
+static int
+desig_rec_type(struct node *d)
+{
+    int vi;
+
+    if (d->kind == N_VAR) {
+        vi = var_find(d->name);
+        return (vi >= 0 && vars[vi].is_record) ? vars[vi].rec : -1;
+    }
+    if (d->kind == N_CALL) {
+        vi = var_find(d->name);
+        if (vi >= 0 && vars[vi].ty == TY_RECORD &&
+            (vars[vi].is_vector || vars[vi].is_array))
+            return vars[vi].elem_rec;
+        return -1;
+    }
+    if (d->kind == N_FIELD) {
+        int brec = desig_rec_type(d->a);
+        struct rfield *f;
+        if (brec < 0)
+            return -1;
+        f = rec_field(&rec_tbl[brec], d->name);
+        return (f && f->is_ref) ? f->rec : -1;      /* a REF field derefs */
+    }
+    if (d->kind == N_NEW)
+        return rec_lookup(d->sval);
+    return -1;
+}
+
+/* The target record type when a node yields a REF pointer value (a REF variable,
+   a REF field, or NEW), else -1. Drives the pointer-identity compare and the
+   validity check for FREE. A bare 0 is null, but is only a pointer in context
+   (the other operand), so it is not matched here. */
+static int
+node_is_ptr_expr(struct node *n)
+{
+    if (!n)
+        return -1;
+    if (n->kind == N_NEW)
+        return rec_lookup(n->sval);
+    if (n->kind == N_VAR) {
+        int vi = var_find(n->name);
+        return (vi >= 0 && vars[vi].is_record && vars[vi].is_ptr)
+               ? vars[vi].rec : -1;
+    }
+    if (n->kind == N_FIELD) {
+        int brec = desig_rec_type(n->a);
+        struct rfield *f;
+        if (brec < 0)
+            return -1;
+        f = rec_field(&rec_tbl[brec], n->name);
+        return (f && f->is_ref) ? f->rec : -1;
+    }
+    return -1;
+}
+
+/* Lower a node to a REF pointer value (pointer-width). 0 is null; NEW allocates;
+   a REF designator yields the pointer it holds. want_rec (>= 0) type-checks the
+   value against the pointer's target type. */
+static int
+lower_ptr_value(struct node *node, int want_rec, int line)
+{
+    int rec;
+
+    if (node->kind == N_INT && node->ival == 0)
+        return emit_null_ptr();
+    if (node->kind == N_NEW) {
+        struct val v = lower_new(node);
+        if (want_rec >= 0 && v.rec != want_rec)
+            die("line %d: NEW %s does not match the pointer's type %s", line,
+                rec_tbl[v.rec].name, handle_type_name(want_rec));
+        return v.temp;
+    }
+    if (node_is_ptr_expr(node) >= 0) {
+        rec = -1;
+        int p = lower_record_desig(node, &rec);     /* the held pointer value */
+        if (want_rec >= 0 && rec != want_rec)
+            die("line %d: pointer type mismatch (%s assigned to %s)", line,
+                handle_type_name(rec), handle_type_name(want_rec));
+        return p;
+    }
+    die("line %d: expected a REF pointer (a REF variable or field, NEW, or 0)",
+        line);
+    return 0;
+}
+
+/* p = q / p <> q with pointer operands: identity comparison. 0 on either side
+   is null. Pointer width follows the target (64-bit on LP64, 32-bit on ILP32). */
+static struct val
+lower_ptr_eq(struct node *n, int negate)
+{
+    int ra = node_is_ptr_expr(n->a);
+    int rb = node_is_ptr_expr(n->b);
+    int want = ra >= 0 ? ra : rb;               /* the known pointer type */
+    int pa = lower_ptr_value(n->a, -1, n->line);
+    int pb = lower_ptr_value(n->b, -1, n->line);
+    struct ir_insn *ins;
+
+    (void)want;
+    ins = emit(negate ? (BAS_LP64 ? IR_CMP64NE : IR_CMPNE)
+                      : (BAS_LP64 ? IR_CMP64EQ : IR_CMPEQ));
+    ins->dst = new_temp();
+    ins->a = pa;
+    ins->b = pb;
+    return bool_to_int(ins->dst);
 }
 
 /* A string literal becomes a private, read-only string object: a global laid
@@ -2601,6 +3341,33 @@ lower_str_value(struct node *s)
 
 /* ---- statements ---- */
 
+/* PRINT of a whole by-value record: its scalar fields in declaration order,
+   separated by a single space. An INT or BYTE field prints as a number, a
+   FLOAT as a float, and a STRING field as its text. Records are flat here (no
+   nested-record fields), so there is nothing to recurse into. */
+static void
+lower_print_record(struct node *d)
+{
+    int rc, pa = lower_record_desig(d, &rc);
+    struct rec_type *r = &rec_tbl[rc];
+
+    for (int i = 0; i < r->nfields; i++) {
+        struct rfield *f = &r->fields[i];
+        int off = f->offset ? emit_addp(pa, lower_const32(f->offset)) : pa;
+        struct val v = load_scalar(off, f->ty);
+        int arg = v.temp;
+
+        if (i > 0)
+            emit_call("__basic_write_sp", NULL, 0);
+        if (f->ty == TY_STRING)
+            emit_call("__basic_write_str", &arg, 1);
+        else if (f->ty == TY_FLOAT)
+            emit_call("__basic_write_float", &arg, 1);
+        else
+            emit_call("__basic_write_int", &arg, 1);
+    }
+}
+
 static void
 lower_print(struct node *n)
 {
@@ -2628,6 +3395,8 @@ lower_print(struct node *n)
                 die("line %d: PRINT TAB needs an integer column", n->line);
             arg = c.temp;
             emit_call("__basic_tab", &arg, 1);
+        } else if (node_record_type(item->a) >= 0) {
+            lower_print_record(item->a);
         } else {
             struct val v = lower_expr(item->a);
             int args[1];
@@ -3173,6 +3942,18 @@ lower_stmt(struct node *n)
             esz = lower_const32(vars[vi].elem_size);
             h = emit_call_retptr("__basic_vec_new", &esz, 1);
             var_store_ptr(&vars[vi], h);
+        } else if (n->op == TY_DECL_MAP) {      /* a growable map */
+            int vi, h, a[2];
+            if (n->a)
+                die("line %d: a MAP has no fixed bound; drop the '(...)'",
+                    n->line);
+            var_declare_map(n->name, (n->mkey == TY_DECL_STRING) ? 1 : 0,
+                            decl_to_ty(n->mval), n->line);
+            vi = var_find(n->name);
+            a[0] = lower_const32(vars[vi].map_keykind);
+            a[1] = lower_const32(vars[vi].map_valsz);
+            h = emit_call_retptr("__basic_map_new", a, 2);
+            var_store_ptr(&vars[vi], h);
         } else if (n->op == TY_DECL_RECORD) {   /* a record variable */
             int ri = rec_lookup(n->sval);
             if (ri < 0)
@@ -3195,6 +3976,17 @@ lower_stmt(struct node *n)
             } else {
                 var_declare_record(n->name, ri, 0, n->line);
             }
+        } else if (n->op == TY_DECL_REF) {      /* a REF <record> heap pointer */
+            int ri = rec_lookup(n->sval);
+            int vi;
+            if (ri < 0)
+                die("line %d: unknown record type '%s'", n->line, n->sval);
+            if (n->a)
+                die("line %d: arrays of REF pointers are not yet supported",
+                    n->line);
+            var_declare_record(n->name, ri, 1, n->line);   /* slot holds a pointer */
+            vi = var_find(n->name);
+            vars[vi].is_ptr = 1;                /* value semantics, zeroed to null */
         } else if (n->op == TY_DECL_PROC) {     /* a procedure-value variable */
             var_declare_proc(n->name, ptype_from_node(n->ptype, n->line),
                              n->line);
@@ -3218,21 +4010,33 @@ lower_stmt(struct node *n)
         {
             int vi = var_find(n->name);
             struct var *d = &vars[vi];
-            int opaque_handle = d->is_record && rec_tbl[d->rec].opaque;
-            if (!d->is_global && !d->is_vector && !opaque_handle) {
+            int opaque_handle = d->is_record && rec_tbl[d->rec].opaque &&
+                                !d->is_ptr;     /* a REF pointer is zeroed to null */
+            if (!d->is_global && !d->is_vector && !d->is_map && !opaque_handle) {
                 int z[2];
                 z[0] = emit_adl(d->slot);
                 z[1] = lower_const32(slot_sizes[d->slot]);
                 emit_call("__basic_bzero", z, 2);
             }
+            /* A DIM initializer runs after the zero-fill so its values survive;
+               a global's baked image is attached instead (no store emitted). */
+            if (n->b)
+                lower_dim_init(n, d);
         }
         break;
 
     case N_ASSIGN:
         if (n->b && n->b->kind == N_FIELD) {    /* field target: r.f = expr */
-            struct val v = lower_expr(n->a);
-            int ety, addr = lower_field_addr(n->b, &ety, n->line);
-            store_scalar(addr, ety, v, n->line, "the field");
+            struct rfield *fld;
+            int addr = lower_field_addr(n->b, &fld, n->line);
+            if (fld->is_ref) {
+                /* a REF field takes a pointer value (another REF, NEW, or 0) */
+                int p = lower_ptr_value(n->a, fld->rec, n->line);
+                emit_store_ptr_at(addr, p);
+            } else {
+                struct val v = lower_expr(n->a);
+                store_scalar(addr, fld->ty, v, n->line, "the field");
+            }
         } else if (n->b) {                      /* indexed target: a(i) = expr */
             int tvi = var_find(n->b->name);
             if (tvi >= 0 && vars[tvi].ty == TY_RECORD &&
@@ -3267,7 +4071,12 @@ lower_stmt(struct node *n)
                         n->line, n->name);
                 var_store_ptr(&vars[vi], rv.temp);
             } else if (vars[vi].is_record) {
-                if (rec_tbl[vars[vi].rec].opaque) {
+                if (vars[vi].is_ptr) {
+                    /* a REF <record> pointer takes a pointer value (another REF
+                       pointer, NEW, or 0), stored into its slot */
+                    int p = lower_ptr_value(n->a, vars[vi].rec, n->line);
+                    var_store_ptr(&vars[vi], p);
+                } else if (rec_tbl[vars[vi].rec].opaque) {
                     /* an opaque handle variable takes a handle value, stored as
                        the pointer in its slot (not a record block copy) */
                     struct val v = lower_expr(n->a);
@@ -3313,6 +4122,10 @@ lower_stmt(struct node *n)
         break;
     }
 
+    case N_METHOD:
+        lower_method_call(n);           /* an FN method result here is dropped */
+        break;
+
     case N_RETURN: {
         struct ir_insn *ins;
         if (n->a) {
@@ -3320,7 +4133,11 @@ lower_stmt(struct node *n)
             if (cur_ret_ty < 0)
                 die("line %d: RETURN with a value is only valid in an FN",
                     n->line);
-            v = lower_expr(n->a);
+            /* RETURN 0 from a handle/pointer FN yields a null pointer. */
+            if (cur_ret_ty == TY_HANDLE && n->a->kind == N_INT && n->a->ival == 0)
+                v = (struct val){ emit_null_ptr(), TY_HANDLE, cur_ret_rec };
+            else
+                v = lower_expr(n->a);
             if (cur_ret_ty == TY_STRING) {
                 if (v.ty != TY_STRING)
                     die("line %d: an FN of STRING must RETURN a STRING",
@@ -3457,17 +4274,35 @@ lower_stmt(struct node *n)
         int vi = var_find(n->a->name);
         struct val iv;
         int args[2];
+        struct var *v;
 
         if (vi < 0)
-            die("line %d: undeclared vector '%s'", n->line, n->a->name);
-        if (!vars[vi].is_vector)
-            die("line %d: REMOVE needs a vector; '%s' is not one",
+            die("line %d: undeclared vector or map '%s'", n->line, n->a->name);
+        v = &vars[vi];
+        if (v->is_map) {
+            /* REMOVE m, key: delete one key */
+            args[0] = var_load_ptr(v);
+            iv = lower_expr(n->b);
+            args[1] = iv.temp;
+            if (v->map_keykind == 1) {
+                if (iv.ty != TY_STRING)
+                    die("line %d: this map's key is a STRING", n->line);
+                emit_call("__basic_map_remove_s", args, 2);
+            } else {
+                if (iv.ty != TY_INT && iv.ty != TY_BYTE)
+                    die("line %d: this map's key is an INT", n->line);
+                emit_call("__basic_map_remove_i", args, 2);
+            }
+            break;
+        }
+        if (!v->is_vector)
+            die("line %d: REMOVE needs a vector or map; '%s' is not one",
                 n->line, n->a->name);
         iv = lower_expr(n->b);
         if (iv.ty != TY_INT && iv.ty != TY_BYTE)
             die("line %d: a vector index must be an integer", n->line);
         args[1] = as_i32(iv);
-        args[0] = var_load_ptr(&vars[vi]);
+        args[0] = var_load_ptr(v);
         emit_call("__basic_vec_remove", args, 2);
         break;
     }
@@ -3477,12 +4312,13 @@ lower_stmt(struct node *n)
         int h;
 
         if (vi < 0)
-            die("line %d: undeclared vector '%s'", n->line, n->a->name);
-        if (!vars[vi].is_vector)
-            die("line %d: CLEAR needs a vector; '%s' is not one",
+            die("line %d: undeclared vector or map '%s'", n->line, n->a->name);
+        if (!vars[vi].is_vector && !vars[vi].is_map)
+            die("line %d: CLEAR needs a vector or map; '%s' is not one",
                 n->line, n->a->name);
         h = var_load_ptr(&vars[vi]);
-        emit_call("__basic_vec_clear", &h, 1);
+        emit_call(vars[vi].is_map ? "__basic_map_clear" : "__basic_vec_clear",
+                  &h, 1);
         break;
     }
 
@@ -3490,6 +4326,20 @@ lower_stmt(struct node *n)
         int args[1];
         args[0] = lower_const32(0);
         emit_call("exit", args, 1);
+        break;
+    }
+
+    case N_FREE: {
+        /* FREE p : release a heap record. p is a REF pointer designator; the
+           runtime ignores a null or double free. */
+        int rec = -1, p;
+        if (n->a->kind != N_VAR && n->a->kind != N_FIELD)
+            die("line %d: FREE needs a REF pointer variable or field", n->line);
+        if (node_is_ptr_expr(n->a) < 0)
+            die("line %d: FREE needs a REF pointer (not a by-value record or a "
+                "scalar)", n->line);
+        p = lower_record_desig(n->a, &rec);     /* the pointer the REF holds */
+        emit_call("__basic_heap_free", &p, 1);
         break;
     }
 
@@ -3547,7 +4397,8 @@ end_func(struct ir_func *fn, int nparams)
 static struct ir_func *
 lower_user_func(struct node *def)
 {
-    struct ir_func *fn = begin_func(def->name);
+    const char *sym = def->link ? def->link : def->name;   /* mangled for a method */
+    struct ir_func *fn = begin_func(sym);
     struct ir_insn *ins;
     int np = 0;
     int pfloat[MAX_PARAMS];
@@ -3564,6 +4415,16 @@ lower_user_func(struct node *def)
                 die("line %d: unknown record type '%s'", def->line, pm->sval);
             /* a record parameter is REF: the slot holds a pointer */
             var_declare_record(pm->name, ri, 1, def->line);
+        } else if (pm->op == TY_DECL_REF) {
+            /* a REF <record> heap pointer parameter: its slot holds the pointer
+               the caller passes; it reads, assigns, and compares as a pointer */
+            int ri = rec_lookup(pm->sval);
+            int vi;
+            if (ri < 0)
+                die("line %d: unknown record type '%s'", def->line, pm->sval);
+            var_declare_record(pm->name, ri, 1, def->line);
+            vi = var_find(pm->name);
+            vars[vi].is_ptr = 1;
         } else if (pm->op == TY_DECL_VECTOR) {
             /* a vector parameter: its slot holds the handle the caller passes */
             int ety, erec = -1;
@@ -3576,6 +4437,10 @@ lower_user_func(struct node *def)
                 ety = decl_to_ty(pm->velem);
             }
             var_declare_vector(pm->name, ety, erec, def->line);
+        } else if (pm->op == TY_DECL_MAP) {
+            /* a map parameter: its slot holds the handle the caller passes */
+            var_declare_map(pm->name, (pm->mkey == TY_DECL_STRING) ? 1 : 0,
+                            decl_to_ty(pm->mval), def->line);
         } else if (pm->op == TY_DECL_PROC) {
             /* a procedure-value parameter: its slot holds the code pointer the
                caller passes (a pointer-width integer register, class 0) */
@@ -3617,7 +4482,7 @@ lower_user_func(struct node *def)
     }
 
     ins = emit(IR_FUNC);
-    ins->sym = arena_strdup(lower_arena, def->name);
+    ins->sym = arena_strdup(lower_arena, sym);
     ins->nargs = np;
 
     lower_stmt_list(def->b);

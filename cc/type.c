@@ -98,7 +98,12 @@ cc_type_size(struct cc_type *t)
                                         lowering, so this only sizes sizeof */
 #endif
     case TY_PTR:    return CC_PTR_SIZE;
-    case TY_ARRAY:  return cc_type_size(t->base) * t->array_len;
+    /* An incomplete array ([] with no deduced bound, array_len -1) has no known
+       size.  Treat it as zero, not a negative base*len: a flexible array member
+       at the end of a struct contributes nothing to the struct size (only its
+       offset, rounded to the struct alignment, matters), and a negative here
+       would make layout_struct's running offset go backwards. */
+    case TY_ARRAY:  return t->array_len < 0 ? 0 : cc_type_size(t->base) * t->array_len;
     case TY_ENUM:   return 4;
     case TY_STRUCT:
     case TY_UNION:

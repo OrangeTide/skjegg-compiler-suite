@@ -1,0 +1,14 @@
+count=3
+k2=200
+ovr=999 count=3
+has3=1 has7=0
+scount=3 boss=2
+shas=10
+rm count=2 has2=0 k1=100
+clr=0 missing=0
+reuse=1 7
+f=3.5 1.25 2
+big=200 0 200 398
+byref=2 111 222
+reentrant=500 count=1
+localsum=10

@@ -730,6 +730,179 @@ __basic_bzero(void *p, int n)
         d[i] = 0;
 }
 
+/* ---- heap: a coalescing free-list allocator over the bump arena ----
+
+   NEW and FREE lower to these. __moo_arena_alloc never frees, so the heap carves
+   large pages from it and recycles freed records. Each block carries an 8-byte
+   header and an 8-byte footer (boundary tags) holding its total byte size and a
+   free flag; on free, adjacent free blocks in the same page coalesce, and a
+   double free is ignored. Each page is bracketed by allocated sentinel blocks so
+   coalescing never runs off a page end. An allocation is zeroed and (inheriting
+   the arena's granularity) 8-aligned on LP64, 4-aligned on ILP32, matching the
+   alignment the by-value record path already relies on. */
+
+struct bheap_blk {
+    unsigned size;      /* total block size: header + payload + footer */
+    unsigned flags;     /* BHEAP_FREE while on the free list */
+};
+
+struct bheap_free {
+    struct bheap_blk   hdr;
+    struct bheap_free *next;
+    struct bheap_free *prev;
+};
+
+#define BHEAP_FREE  1u
+#define BHEAP_HDR   ((int)sizeof(struct bheap_blk))     /* 8 bytes */
+#define BHEAP_PAGE  16384
+
+static struct bheap_free *bheap_freelist;
+
+/* The minimum payload: a free block stores two list links in its payload. */
+static int
+bheap_min(void)
+{
+    return 2 * (int)sizeof(void *);
+}
+
+/* Mirror a block's size/flags into its footer (the trailing header-sized tag),
+   so the physically next block can find this one when coalescing backward. */
+static void
+bheap_set_foot(struct bheap_blk *b)
+{
+    struct bheap_blk *f = (struct bheap_blk *)((char *)b + b->size - BHEAP_HDR);
+
+    f->size = b->size;
+    f->flags = b->flags;
+}
+
+static void
+bheap_push(struct bheap_free *b)
+{
+    b->prev = 0;
+    b->next = bheap_freelist;
+    if (bheap_freelist)
+        bheap_freelist->prev = b;
+    bheap_freelist = b;
+}
+
+static void
+bheap_remove(struct bheap_free *b)
+{
+    if (b->prev)
+        b->prev->next = b->next;
+    else
+        bheap_freelist = b->next;
+    if (b->next)
+        b->next->prev = b->prev;
+}
+
+/* Carve one page from the arena, large enough for a `need`-byte payload, and add
+   its free span (bracketed by two allocated sentinels) to the free list. Returns
+   0 when the arena is exhausted. */
+static int
+bheap_add_page(int need)
+{
+    int blk = BHEAP_HDR + need + BHEAP_HDR;         /* one usable block */
+    int psize = 4 * BHEAP_HDR + blk;                /* two sentinels + block */
+    char *mem;
+    struct bheap_blk *lsen, *rsen;
+    struct bheap_free *fb;
+
+    if (psize < BHEAP_PAGE)
+        psize = BHEAP_PAGE;
+    psize = (psize + 7) & ~7;
+    mem = __moo_arena_alloc(psize);
+    if (!mem)
+        return 0;
+    lsen = (struct bheap_blk *)mem;                 /* left sentinel */
+    lsen->size = (unsigned)(2 * BHEAP_HDR);
+    lsen->flags = 0;
+    bheap_set_foot(lsen);
+    rsen = (struct bheap_blk *)(mem + psize - 2 * BHEAP_HDR);    /* right */
+    rsen->size = (unsigned)(2 * BHEAP_HDR);
+    rsen->flags = 0;
+    bheap_set_foot(rsen);
+    fb = (struct bheap_free *)(mem + 2 * BHEAP_HDR);            /* free span */
+    fb->hdr.size = (unsigned)(psize - 4 * BHEAP_HDR);
+    fb->hdr.flags = BHEAP_FREE;
+    bheap_set_foot(&fb->hdr);
+    bheap_push(fb);
+    return 1;
+}
+
+/* Allocate n zeroed bytes from the heap, or 0 if it cannot be satisfied. */
+void *
+__basic_heap_alloc(int n)
+{
+    int minp = bheap_min();
+    int need = (n + 7) & ~7;
+    int total, want;
+    struct bheap_free *b;
+
+    if (need < minp)
+        need = minp;
+    want = BHEAP_HDR + need + BHEAP_HDR;
+    for (;;) {
+        for (b = bheap_freelist; b; b = b->next)
+            if ((int)b->hdr.size >= want)
+                break;
+        if (b)
+            break;
+        if (!bheap_add_page(need))
+            return 0;                               /* out of memory */
+    }
+    bheap_remove(b);
+    total = (int)b->hdr.size;
+    if (total - want >= BHEAP_HDR + minp + BHEAP_HDR) {
+        struct bheap_free *rem;                     /* split off the remainder */
+        b->hdr.size = (unsigned)want;
+        b->hdr.flags = 0;
+        bheap_set_foot(&b->hdr);
+        rem = (struct bheap_free *)((char *)b + want);
+        rem->hdr.size = (unsigned)(total - want);
+        rem->hdr.flags = BHEAP_FREE;
+        bheap_set_foot(&rem->hdr);
+        bheap_push(rem);
+    } else {
+        b->hdr.flags = 0;                           /* keep the whole block */
+        bheap_set_foot(&b->hdr);
+    }
+    {
+        char *payload = (char *)b + BHEAP_HDR;
+        __basic_bzero(payload, (int)b->hdr.size - 2 * BHEAP_HDR);
+        return payload;
+    }
+}
+
+/* Release a heap block. A null pointer or a double free is ignored. */
+void
+__basic_heap_free(void *p)
+{
+    struct bheap_blk *b, *next, *prevfoot;
+
+    if (!p)
+        return;
+    b = (struct bheap_blk *)((char *)p - BHEAP_HDR);
+    if (b->flags & BHEAP_FREE)
+        return;                                     /* double free: no-op */
+    next = (struct bheap_blk *)((char *)b + b->size);
+    if (next->flags & BHEAP_FREE) {                 /* merge forward */
+        bheap_remove((struct bheap_free *)next);
+        b->size += next->size;
+    }
+    prevfoot = (struct bheap_blk *)((char *)b - BHEAP_HDR);
+    if (prevfoot->flags & BHEAP_FREE) {             /* merge backward */
+        struct bheap_blk *prev = (struct bheap_blk *)((char *)b - prevfoot->size);
+        bheap_remove((struct bheap_free *)prev);
+        prev->size += b->size;
+        b = prev;
+    }
+    b->flags = BHEAP_FREE;
+    bheap_set_foot(b);
+    bheap_push((struct bheap_free *)b);
+}
+
 /* PRINT of a STRING: its bytes. */
 void
 __basic_write_str(void *p)
@@ -1246,6 +1419,278 @@ void
 __basic_vec_clear(void *h)
 {
     ((struct bvec *)h)->len = 0;
+}
+
+/* ---- maps (MAP OF K TO V) ----
+
+   A BASIC MAP is a handle to a chained hash table on the shared arena, holding
+   `count` entries across `nbucket` buckets (a power of two). A key is an INT
+   (ikey) or a STRING handle (skey); the value sits in one 8-aligned slot (every
+   map value is a scalar, a BYTE, or a pointer-width STRING handle, so it fits
+   eight bytes), of which the compiler writes and reads valsz. The table grows by
+   doubling when the load factor passes 2, relinking entries by their stored
+   hash (an entry never moves, so a value pointer handed back stays valid).
+   Like a vector it never frees: REMOVE unlinks and CLEAR empties, both leaving
+   the nodes in the arena. INT and STRING keys take separate `_i` / `_s` entry
+   points, chosen by the compiler from the map's key type. */
+
+struct bmap_ent {
+    struct bmap_ent *next;
+    unsigned         hash;
+    long long        ikey;      /* INT key (keykind 0) */
+    void            *skey;      /* STRING key handle (keykind 1), else NULL */
+    long long        val;       /* the value, up to valsz bytes, 8-aligned. Every
+                                   map value is a scalar, a BYTE, or a pointer-
+                                   width STRING handle, so it fits one 8-byte slot;
+                                   a fixed member (not a flexible array) keeps the
+                                   entry's size the same on every C backend. */
+};
+
+struct bmap {
+    int               keykind;  /* 0 = INT, 1 = STRING */
+    int               valsz;    /* value bytes (8, or pointer width for STRING) */
+    int               count;    /* live entries */
+    int               nbucket;  /* bucket count, a power of two */
+    struct bmap_ent **buckets;
+};
+
+/* A shared read-only zero, returned for an absent key so a read yields the
+   value type's zero (0, 0.0, or the null STRING handle) without inserting. */
+static long long bmap_zero;
+
+static unsigned
+bmap_hash_i(long long k)
+{
+    unsigned long long x = (unsigned long long)k;
+
+    x *= 0x9E3779B97F4A7C15ULL;
+    return (unsigned)(x >> 32);
+}
+
+static unsigned
+bmap_hash_s(void *p)
+{
+    struct bstr *s = bs(p);
+    unsigned h = 2166136261u;
+    int i;
+
+    for (i = 0; i < s->len; i++)
+        h = (h ^ (unsigned char)s->data[i]) * 16777619u;
+    return h;
+}
+
+/* DIM m AS MAP OF K TO V: a new empty map. keykind is 0 (INT) or 1 (STRING);
+   valsz is the value's byte width. */
+void *
+__basic_map_new(int keykind, int valsz)
+{
+    struct bmap *m = __moo_arena_alloc((int)sizeof(struct bmap));
+    int i;
+
+    m->keykind = keykind;
+    m->valsz = valsz;
+    m->count = 0;
+    m->nbucket = 8;
+    m->buckets = __moo_arena_alloc((int)sizeof(struct bmap_ent *) * m->nbucket);
+    for (i = 0; i < m->nbucket; i++)
+        m->buckets[i] = 0;
+    return m;
+}
+
+int
+__basic_map_count(void *h)
+{
+    return ((struct bmap *)h)->count;
+}
+
+/* Double the bucket count and relink every entry by its stored hash. */
+static void
+bmap_grow(struct bmap *m)
+{
+    int ncap = m->nbucket * 2;
+    struct bmap_ent **nb = __moo_arena_alloc((int)sizeof(*nb) * ncap);
+    int i;
+
+    for (i = 0; i < ncap; i++)
+        nb[i] = 0;
+    for (i = 0; i < m->nbucket; i++) {
+        struct bmap_ent *e = m->buckets[i];
+        while (e) {
+            struct bmap_ent *next = e->next;
+            int b = (int)(e->hash & (unsigned)(ncap - 1));
+            e->next = nb[b];
+            nb[b] = e;
+            e = next;
+        }
+    }
+    m->buckets = nb;
+    m->nbucket = ncap;
+}
+
+/* Allocate a zeroed entry for a new key and link it into its bucket. */
+static struct bmap_ent *
+bmap_insert(struct bmap *m, unsigned hash)
+{
+    int b = (int)(hash & (unsigned)(m->nbucket - 1));
+    struct bmap_ent *e = __moo_arena_alloc((int)sizeof(struct bmap_ent));
+
+    e->hash = hash;
+    e->ikey = 0;
+    e->skey = 0;
+    e->val = 0;                           /* the value slot starts zero */
+    e->next = m->buckets[b];
+    m->buckets[b] = e;
+    m->count++;
+    if (m->count >= m->nbucket * 2)
+        bmap_grow(m);
+    return e;
+}
+
+/* ---- INT keys ---- */
+
+static struct bmap_ent *
+bmap_find_i(struct bmap *m, long long k, unsigned hash)
+{
+    struct bmap_ent *e = m->buckets[hash & (unsigned)(m->nbucket - 1)];
+
+    while (e) {
+        if (e->hash == hash && e->ikey == k)
+            return e;
+        e = e->next;
+    }
+    return 0;
+}
+
+/* m(k) target: the address of k's value slot, inserting a zeroed entry when the
+   key is absent (the compiler stores the value there). */
+void *
+__basic_map_put_i(void *h, long long k)
+{
+    struct bmap *m = h;
+    unsigned hash = bmap_hash_i(k);
+    struct bmap_ent *e = bmap_find_i(m, k, hash);
+
+    if (!e) {
+        e = bmap_insert(m, hash);
+        e->ikey = k;
+    }
+    return &e->val;
+}
+
+/* m(k) read: the address of k's value slot, or the shared zero when absent (no
+   insert), so a missing key reads as the value type's zero. */
+void *
+__basic_map_get_i(void *h, long long k)
+{
+    struct bmap *m = h;
+    unsigned hash = bmap_hash_i(k);
+    struct bmap_ent *e = bmap_find_i(m, k, hash);
+
+    return e ? (void *)&e->val : (void *)&bmap_zero;
+}
+
+int
+__basic_map_has_i(void *h, long long k)
+{
+    struct bmap *m = h;
+
+    return bmap_find_i(m, k, bmap_hash_i(k)) ? 1 : 0;
+}
+
+void
+__basic_map_remove_i(void *h, long long k)
+{
+    struct bmap *m = h;
+    unsigned hash = bmap_hash_i(k);
+    int b = (int)(hash & (unsigned)(m->nbucket - 1));
+    struct bmap_ent **pp = &m->buckets[b];
+
+    while (*pp) {
+        if ((*pp)->hash == hash && (*pp)->ikey == k) {
+            *pp = (*pp)->next;
+            m->count--;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/* ---- STRING keys ---- */
+
+static struct bmap_ent *
+bmap_find_s(struct bmap *m, void *k, unsigned hash)
+{
+    struct bmap_ent *e = m->buckets[hash & (unsigned)(m->nbucket - 1)];
+
+    while (e) {
+        if (e->hash == hash && __basic_str_cmp(e->skey, k) == 0)
+            return e;
+        e = e->next;
+    }
+    return 0;
+}
+
+void *
+__basic_map_put_s(void *h, void *k)
+{
+    struct bmap *m = h;
+    unsigned hash = bmap_hash_s(k);
+    struct bmap_ent *e = bmap_find_s(m, k, hash);
+
+    if (!e) {
+        e = bmap_insert(m, hash);
+        e->skey = k;
+    }
+    return &e->val;
+}
+
+void *
+__basic_map_get_s(void *h, void *k)
+{
+    struct bmap *m = h;
+    unsigned hash = bmap_hash_s(k);
+    struct bmap_ent *e = bmap_find_s(m, k, hash);
+
+    return e ? (void *)&e->val : (void *)&bmap_zero;
+}
+
+int
+__basic_map_has_s(void *h, void *k)
+{
+    struct bmap *m = h;
+
+    return bmap_find_s(m, k, bmap_hash_s(k)) ? 1 : 0;
+}
+
+void
+__basic_map_remove_s(void *h, void *k)
+{
+    struct bmap *m = h;
+    unsigned hash = bmap_hash_s(k);
+    int b = (int)(hash & (unsigned)(m->nbucket - 1));
+    struct bmap_ent **pp = &m->buckets[b];
+
+    while (*pp) {
+        if ((*pp)->hash == hash && __basic_str_cmp((*pp)->skey, k) == 0) {
+            *pp = (*pp)->next;
+            m->count--;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/* CLEAR m: empty every bucket. The entry nodes stay in the arena, as with a
+   vector's CLEAR. */
+void
+__basic_map_clear(void *h)
+{
+    struct bmap *m = h;
+    int i;
+
+    for (i = 0; i < m->nbucket; i++)
+        m->buckets[i] = 0;
+    m->count = 0;
 }
 
 /* ---- INPUT ----
