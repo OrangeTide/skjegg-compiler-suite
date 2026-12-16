@@ -30,6 +30,9 @@ static const char *const kw_names[KW_COUNT_] = {
     "STRING", "STRING$", "TAB", "TAN", "TAND", "THEN", "TIME", "TO", "TYPE",
     "UCASE$", "UNTIL", "VAL", "VALINT", "VECTOR", "WAIT", "WHEN", "WHILE", "ZERO$",
     "MODULE", "EXPORT", "IMPORT", "FROM", "EXTERNAL",
+    "MAP", "HASKEY",
+    "EMBED",
+    "NEW", "FREE",
 };
 
 const char *
@@ -295,6 +298,8 @@ lexer_next(Lexer *lx)
     switch (c) {
     case '(': return make(TK_LPAREN, line);
     case ')': return make(TK_RPAREN, line);
+    case '{': return make(TK_LBRACE, line);
+    case '}': return make(TK_RBRACE, line);
     case ',': return make(TK_COMMA, line);
     case ';': return make(TK_SEMI, line);
     case ':': return make(TK_COLON, line);

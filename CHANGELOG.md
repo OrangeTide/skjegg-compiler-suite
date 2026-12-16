@@ -6,6 +6,60 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.73.0
+
+The BASIC dialect gains associative maps, whole-record value semantics, record
+composition and methods, procedure and function pointers, and a manual heap,
+adopted from the blep8 fork's language extensions. Two backend miscompiles are
+fixed along the way.
+
+#### Added
+- Associative arrays: `MAP OF K TO V`, with integer or string keys and
+  integer, float, byte, string, or record-handle values. Access is `m(key)` for
+  read and assignment; `HASKEY(m, key)` tests membership without inserting; and
+  `COUNT`, `REMOVE`, and `CLEAR` extend to maps. A map is passed by reference
+  like a vector. The runtime backs it with a chained hash table that rehashes on
+  growth. See `doc/languages/basic.md`.
+- `DIM` initializers: a `DIM` may carry `= value` for a scalar or `= { ... }`
+  for an array, filling row-major. Fewer values than the array holds leaves the
+  rest zero; more is an error. A module-scope global builds an aggregate byte
+  image; a local emits stores after its zero-init.
+- Whole-record `=` and `<>` compare two records of the same type field by field
+  (recursing into nested records and string fields), and `PRINT` of a record
+  walks its fields in declaration order. Comparing different record types, or a
+  record against a non-record, is rejected at compile time.
+- Record composition: a field line `EMBED T` lays `T` in at the front of the
+  enclosing record and promotes its field names. A record that embeds `T` is
+  accepted where `T` (or `REF T`) is expected, with the value adjusted to the
+  embedded part. Composition only: no inheritance or override.
+- Methods: a `PROC` or `FN` may carry a receiver, `PROC (p AS T) name(...)`,
+  passed by reference, and is called `recv.name(args)`. Dispatch is by the
+  receiver's record type at compile time (no vtable); the same method name may
+  exist on different types. Methods promote through `EMBED`.
+- Procedure and function pointers: `FN(INT, INT) AS INT` is a value type, `@name`
+  takes a function's value, and a pointer value is called indirectly. A pointer
+  may be an array or vector element, so a dispatch table `DIM ops(4) AS FN(INT)
+  AS INT` with `ops(k)(x)` works.
+- A manual heap: a `REF <record>` variable or field holds a one-word pointer,
+  `NEW <Type>` allocates and zeroes a record, and `FREE p` releases it. `0` is
+  null and compares by identity; a dot on a `REF` dereferences; a `REF` field
+  may name its own enclosing type, so a record can form a linked list. The
+  runtime adds a free-list allocator with boundary-tag coalescing over the arena;
+  a double free is ignored. Collections (vector, string, map) stay on the bump
+  arena.
+
+#### Fixed
+- WASM backend: a sub-word stack slot (a `char` local) could be overrun by the
+  full-word store `IR_STL` emits, corrupting the next slot or, for the last slot,
+  the caller's frame. A BASIC program that compared strings and also used a
+  vector or map saw the collection's backing zeroed. Each slot's footprint is
+  now rounded up to a word, as every other backend already does.
+- `skj-cc`: a struct with a trailing flexible array member (`T x[]`) was sized
+  one element short, because an incomplete array was sized as a negative. A
+  flexible array member now contributes nothing to the struct size (only its
+  offset, rounded to the struct alignment, sets the size). Affected every
+  backend; surfaced where a map entry built on such a struct under-allocated.
+
 ### 0.72.0
 
 The WASM browser playground gains a 2D canvas with animation across C, Pascal,

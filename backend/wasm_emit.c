@@ -182,6 +182,12 @@ layout_frame(struct ir_func *fn)
             al = sz;
         off = (off + al - 1) & ~(al - 1);
         slot_off[s] = off;
+        /* Word-pad the footprint the way every other backend does (ColdFire,
+           MIPS and RISC-V round to 4; x86 and AArch64 to their word): a store
+           to a slot uses a full word (IR_STL is i32.store), so a sub-word slot
+           must still occupy a whole word, or the store overruns the next slot
+           (or, for the last slot, the caller's frame). */
+        sz = (sz + 3) & ~3;
         off += sz;
     }
     g_va_buf_size = va_buf_bytes(fn);

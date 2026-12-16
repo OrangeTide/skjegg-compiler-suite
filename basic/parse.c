@@ -166,7 +166,8 @@ scalar_decl_type(struct parser *p)
    for the qualified form, matching how the opaque type was registered on
    import). -1 if none of these. */
 static int
-decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt)
+decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt,
+               int *mkey, int *mval)
 {
     int t;
     char *name;
@@ -177,21 +178,76 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
     if (outpt)
         *outpt = NULL;
 
-    /* PROC(...) : a procedure value type. The parameter list is scalar types
-       only (the crossable value classes), kept as an N_PROCTYPE node whose `a`
-       is a chain of N_PARAM nodes carrying each parameter's TY_DECL_*. */
-    if (is_kw(p, KW_PROC)) {
+    /* REF <record> : a heap pointer to a record type. The target is named by a
+       bare identifier, or `Module.Type` for a qualified-imported opaque type,
+       exactly as a plain record type is. */
+    if (is_kw(p, KW_REF)) {
+        char *rn;
+        struct mod_ent *m;
+        advance(p);                 /* REF */
+        if (p->cur.kind != TK_IDENT)
+            perr(p, "REF must name a record type");
+        rn = ident_text(p);
+        advance(p);
+        if (p->cur.kind == TK_DOT && (m = mod_lookup(p, rn)) != NULL) {
+            char *member;
+            advance(p);             /* '.' */
+            if (p->cur.kind != TK_IDENT)
+                perr(p, "expected an opaque type name after 'Module.'");
+            member = ident_text(p);
+            advance(p);
+            rn = qual_name(p, m->name, member);
+        }
+        if (recname)
+            *recname = rn;
+        return TY_DECL_REF;
+    }
+
+    /* MAP OF K TO V: an associative array. The key K is INT or STRING (a BYTE
+       key is accepted and treated as INT); the value V is a scalar or STRING. */
+    if (is_kw(p, KW_MAP)) {
+        int kt, vt;
+        if (!mkey || !mval)
+            perr(p, "a MAP is not allowed here");
+        advance(p);                 /* MAP */
+        expect_kw(p, KW_OF, "expected OF after MAP");
+        kt = scalar_decl_type(p);
+        if (kt != TY_DECL_INT && kt != TY_DECL_BYTE && kt != TY_DECL_STRING)
+            perr(p, "a MAP key is INT or STRING");
+        if (kt == TY_DECL_BYTE)
+            kt = TY_DECL_INT;       /* a BYTE key is treated as INT */
+        expect_kw(p, KW_TO, "expected TO in MAP OF K TO V");
+        vt = scalar_decl_type(p);
+        if (vt < 0)
+            perr(p, "a MAP value is INT, FLOAT, BYTE, or STRING");
+        *mkey = kt;
+        *mval = vt;
+        if (recname)
+            *recname = NULL;
+        return TY_DECL_MAP;
+    }
+
+    /* PROC(...) is a procedure value (a void callback); FN(...) AS ret is a
+       function pointer that returns a value. Both are kept as an N_PROCTYPE node
+       whose `a` is a chain of N_PARAM nodes carrying each parameter's TY_DECL_*,
+       and whose op is -1 for a PROC value or the return TY_DECL_* for an FN
+       pointer. The parameter list is scalar types only. */
+    if (is_kw(p, KW_PROC) || is_kw(p, KW_FN)) {
+        int is_fn = is_kw(p, KW_FN);
         struct node *pt = mknode(p, N_PROCTYPE);
         struct node *tail = NULL;
-        advance(p);                 /* PROC */
-        expect(p, TK_LPAREN, "expected '(' after PROC in a procedure type");
+        pt->op = -1;                /* a void PROC value, unless an FN return follows */
+        advance(p);                 /* PROC or FN */
+        expect(p, TK_LPAREN, is_fn
+               ? "expected '(' after FN in a function-pointer type"
+               : "expected '(' after PROC in a procedure type");
         if (p->cur.kind != TK_RPAREN) {
             for (;;) {
                 int st = scalar_decl_type(p);
                 struct node *pm;
                 if (st < 0)
-                    perr(p, "a PROC(...) type takes scalar parameter types "
-                            "(INT, FLOAT, BYTE, STRING) only");
+                    perr(p, "a PROC(...) or FN(...) type takes scalar parameter "
+                            "types (INT, FLOAT, BYTE, STRING) only");
                 pm = mknode(p, N_PARAM);
                 pm->op = st;
                 if (tail)
@@ -204,7 +260,18 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
                 advance(p);
             }
         }
-        expect(p, TK_RPAREN, "expected ')' to close a PROC(...) type");
+        expect(p, TK_RPAREN, is_fn
+               ? "expected ')' to close an FN(...) type"
+               : "expected ')' to close a PROC(...) type");
+        if (is_fn) {
+            int rt;
+            expect_kw(p, KW_AS, "expected AS giving the FN(...) return type");
+            rt = scalar_decl_type(p);
+            if (rt < 0)
+                perr(p, "an FN(...) function pointer returns INT, FLOAT, BYTE, "
+                        "or STRING");
+            pt->op = rt;
+        }
         if (outpt)
             *outpt = pt;
         if (recname)
@@ -219,7 +286,7 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
         int et;
         advance(p);                 /* VECTOR */
         expect_kw(p, KW_OF, "expected OF after VECTOR");
-        et = decl_type_spec(p, &ename, NULL, NULL);
+        et = decl_type_spec(p, &ename, NULL, NULL, NULL, NULL);
         if (et < 0)
             perr(p, "VECTOR OF needs an element type");
         if (et == TY_DECL_VECTOR)
@@ -277,6 +344,7 @@ builtin_of_kw(int kw)
     switch (kw) {
     case KW_LEN:   return BF_LEN;
     case KW_COUNT: return BF_COUNT;
+    case KW_HASKEY: return BF_HASKEY;
     case KW_ASC:   return BF_ASC;
     case KW_INSTR: return BF_INSTR;
     case KW_CHR:   return BF_CHR;
@@ -330,6 +398,26 @@ parse_primary(struct parser *p)
 {
     struct node *n;
 
+    if (p->cur.kind == TK_KEYWORD && p->cur.keyword == KW_NEW) {
+        /* NEW <Type> : allocate a zeroed heap record, yielding a REF pointer. */
+        struct mod_ent *m;
+        advance(p);                 /* NEW */
+        if (p->cur.kind != TK_IDENT)
+            perr(p, "NEW must name a record type");
+        n = mknode(p, N_NEW);
+        n->sval = ident_text(p);
+        advance(p);
+        if (p->cur.kind == TK_DOT && (m = mod_lookup(p, n->sval)) != NULL) {
+            char *member;
+            advance(p);             /* '.' */
+            if (p->cur.kind != TK_IDENT)
+                perr(p, "expected an opaque type name after 'Module.'");
+            member = ident_text(p);
+            advance(p);
+            n->sval = qual_name(p, m->name, member);
+        }
+        return n;
+    }
     if (p->cur.kind == TK_KEYWORD) {
         int bf = builtin_of_kw(p->cur.keyword);
         if (bf < 0)
@@ -408,16 +496,27 @@ parse_primary(struct parser *p)
             n = mknode(p, N_VAR);
             n->name = name;
         }
-        /* record field access: var.field or v(i).field (fields are one level) */
+        /* record field access var.field / v(i).field, or a method call
+           recv.name(args) when the name is followed by '(' */
         while (p->cur.kind == TK_DOT) {
-            struct node *f = mknode(p, N_FIELD);
+            char *mem;
             advance(p);
             if (p->cur.kind != TK_IDENT)
-                perr(p, "expected a field name after '.'");
-            f->a = n;
-            f->name = ident_text(p);
+                perr(p, "expected a field or method name after '.'");
+            mem = ident_text(p);
             advance(p);
-            n = f;
+            if (p->cur.kind == TK_LPAREN) {
+                struct node *mth = mknode(p, N_METHOD);
+                mth->a = n;
+                mth->name = mem;
+                mth->b = parse_args(p);
+                n = mth;
+            } else {
+                struct node *f = mknode(p, N_FIELD);
+                f->a = n;
+                f->name = mem;
+                n = f;
+            }
         }
         return n;
     }
@@ -808,7 +907,7 @@ parse_dim(struct parser *p, struct node ***tail)
         {
             char *rn;
             int velem = -1;
-            t = decl_type_spec(p, &rn, &velem, &n->ptype);
+            t = decl_type_spec(p, &rn, &velem, &n->ptype, &n->mkey, &n->mval);
             if (t < 0)
                 perr(p, "a DIM variable needs a type (INT, FLOAT, BYTE, "
                         "STRING, a record type, VECTOR OF one, or PROC(...))");
@@ -817,6 +916,40 @@ parse_dim(struct parser *p, struct node ***tail)
             n->op = t;
             n->sval = rn;               /* record type name, or NULL */
             n->velem = velem;           /* VECTOR element type, else -1 */
+        }
+        /* optional initializer: '= ConstExpr' for a scalar, or '= { list }' for
+           an array. INT and BYTE only so far; each value folds at compile time.
+           The folded values hang on n->b as a chain of N_INT, row-major for an
+           array (lower.c bakes a global image or stores into a local slot). */
+        if (p->cur.kind == TK_EQ) {
+            advance(p);                 /* '=' */
+            if (t != TY_DECL_INT && t != TY_DECL_BYTE)
+                perr(p, "only INT and BYTE DIM variables take an "
+                        "initializer so far");
+            if (p->cur.kind == TK_LBRACE) {
+                struct node **it = &n->b;
+                if (!n->a)
+                    perr(p, "a braced initializer '{ ... }' needs array bounds");
+                advance(p);             /* '{' */
+                for (;;) {
+                    struct node *v = mknode(p, N_INT);
+                    v->ival = fold_const(p, parse_expr(p));
+                    *it = v;
+                    it = &v->next;
+                    if (p->cur.kind == TK_COMMA) {
+                        advance(p);
+                        continue;
+                    }
+                    break;
+                }
+                expect(p, TK_RBRACE,
+                       "expected '}' after the initializer list");
+            } else {
+                if (n->a)
+                    perr(p, "an array needs a braced initializer '{ ... }'");
+                n->b = mknode(p, N_INT);
+                n->b->ival = fold_const(p, parse_expr(p));
+            }
         }
         if (!first)
             first = n;
@@ -1249,7 +1382,7 @@ parse_params(struct parser *p)
             pm->name = ident_text(p);
             advance(p);
             expect_kw(p, KW_AS, "expected AS in a parameter");
-            t = decl_type_spec(p, &rn, &pm->velem, &pm->ptype);
+            t = decl_type_spec(p, &rn, &pm->velem, &pm->ptype, &pm->mkey, &pm->mval);
             if (t < 0)
                 perr(p, "a parameter needs a type (INT, FLOAT, BYTE, STRING, "
                         "a record type, VECTOR OF one, or PROC(...))");
@@ -1273,18 +1406,53 @@ parse_params(struct parser *p)
     return head;
 }
 
-/* ProcDecl = 'PROC' IDENT '(' [ ParamList ] ')' StatementList 'ENDPROC' . */
+/* A method receiver '(' name 'AS' RecordType ')' before the method name. Sets
+   n->recv to the record type and returns the receiver as a REF-record N_PARAM to
+   prepend to the parameter list; returns NULL when there is no receiver. */
+static struct node *
+parse_receiver(struct parser *p, struct node *n)
+{
+    struct node *self;
+
+    if (p->cur.kind != TK_LPAREN)
+        return NULL;
+    advance(p);                                 /* '(' */
+    self = mknode(p, N_PARAM);
+    self->ival = 1;                             /* receiver passes by reference */
+    self->op = TY_DECL_RECORD;
+    if (p->cur.kind != TK_IDENT)
+        perr(p, "expected a receiver name in a method header");
+    self->name = ident_text(p);
+    advance(p);
+    expect_kw(p, KW_AS, "expected AS in a method receiver");
+    if (p->cur.kind != TK_IDENT)
+        perr(p, "expected a record type for the method receiver");
+    self->sval = ident_text(p);
+    n->recv = self->sval;
+    advance(p);
+    expect(p, TK_RPAREN, "expected ')' after the method receiver");
+    return self;
+}
+
+/* ProcDecl = 'PROC' [ Receiver ] IDENT '(' [ ParamList ] ')' StatementList
+   'ENDPROC' . */
 static struct node *
 parse_proc(struct parser *p)
 {
     struct node *n = mknode(p, N_PROC);
+    struct node *self;
 
     advance(p);                                 /* PROC */
+    self = parse_receiver(p, n);
     if (p->cur.kind != TK_IDENT)
         perr(p, "expected a PROC name");
     n->name = ident_text(p);
     advance(p);
     n->a = parse_params(p);
+    if (self) {                                 /* prepend the receiver */
+        self->next = n->a;
+        n->a = self;
+    }
     if (p->cur.kind != TK_NEWLINE)
         perr(p, "expected a newline after the PROC header");
     advance(p);
@@ -1299,16 +1467,22 @@ static struct node *
 parse_fn(struct parser *p)
 {
     struct node *n = mknode(p, N_FN);
+    struct node *self;
     int t;
 
     advance(p);                                 /* FN */
+    self = parse_receiver(p, n);
     if (p->cur.kind != TK_IDENT)
         perr(p, "expected an FN name");
     n->name = ident_text(p);
     advance(p);
     n->a = parse_params(p);
+    if (self) {                                 /* prepend the receiver */
+        self->next = n->a;
+        n->a = self;
+    }
     expect_kw(p, KW_AS, "expected AS before the FN return type");
-    t = decl_type_spec(p, &n->sval, &n->velem, NULL);
+    t = decl_type_spec(p, &n->sval, &n->velem, NULL, NULL, NULL);
     if (t < 0)
         perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
     if (t == TY_DECL_PROC)
@@ -1354,7 +1528,7 @@ parse_declare(struct parser *p)
         advance(p);
         n->a = parse_params(p);
         expect_kw(p, KW_AS, "expected AS before the FN return type");
-        t = decl_type_spec(p, &n->sval, &n->velem, NULL);
+        t = decl_type_spec(p, &n->sval, &n->velem, NULL, NULL, NULL);
         if (t < 0)
             perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
         if (t == TY_DECL_PROC)
@@ -1451,13 +1625,32 @@ parse_type(struct parser *p)
         }
         if (p->cur.kind == TK_EOF)
             perr(p, "unterminated TYPE (expected ENDTYPE)");
+        /* EMBED T: lay type T's fields in and promote them. The field node
+           carries ival = 1 to mark the embed, op = TY_DECL_RECORD, sval = T. */
+        if (is_kw(p, KW_EMBED)) {
+            advance(p);                         /* EMBED */
+            if (p->cur.kind != TK_IDENT)
+                perr(p, "expected a record type after EMBED");
+            fld = mknode(p, N_PARAM);
+            fld->ival = 1;
+            fld->op = TY_DECL_RECORD;
+            fld->sval = ident_text(p);
+            advance(p);
+            *tail = fld;
+            tail = &fld->next;
+            if (p->cur.kind == TK_COLON || p->cur.kind == TK_NEWLINE)
+                advance(p);
+            else
+                perr(p, "expected a newline or ':' after EMBED");
+            continue;
+        }
         fld = mknode(p, N_PARAM);
         if (p->cur.kind != TK_IDENT)
             perr(p, "expected a field name");
         fld->name = ident_text(p);
         advance(p);
         expect_kw(p, KW_AS, "expected AS in a field");
-        t = decl_type_spec(p, &rn, NULL, NULL);
+        t = decl_type_spec(p, &rn, NULL, NULL, NULL, NULL);
         if (t < 0)
             perr(p, "a field needs a type");
         if (t == TY_DECL_PROC)
@@ -1602,6 +1795,14 @@ parse_statement(struct parser *p, struct node ***tail)
             advance(p);
             **tail = n; *tail = &n->next;
             return;
+        case KW_FREE:
+            n = mknode(p, N_FREE);
+            advance(p);                 /* FREE */
+            if (p->cur.kind != TK_IDENT)
+                perr(p, "expected a REF pointer variable or field after FREE");
+            n->a = parse_primary(p);    /* a REF pointer designator */
+            **tail = n; *tail = &n->next;
+            return;
         default:
             perr(p, "statement not supported in this phase");
         }
@@ -1625,19 +1826,31 @@ parse_statement(struct parser *p, struct node ***tail)
             struct node *desig = mknode(p, N_CALL);
             desig->name = name;
             desig->a = parse_args(p);
-            /* a trailing field chain makes it a record-element field target:
-               v(i).field = expr */
+            /* a trailing chain makes it a record-element field target
+               (v(i).field = expr) or a method call (v(i).m(args)) */
             while (p->cur.kind == TK_DOT) {
-                struct node *f = mknode(p, N_FIELD);
+                char *mem;
                 advance(p);
                 if (p->cur.kind != TK_IDENT)
-                    perr(p, "expected a field name after '.'");
-                f->a = desig;
-                f->name = ident_text(p);
+                    perr(p, "expected a field or method name after '.'");
+                mem = ident_text(p);
                 advance(p);
-                desig = f;
+                if (p->cur.kind == TK_LPAREN) {
+                    struct node *mth = mknode(p, N_METHOD);
+                    mth->a = desig;
+                    mth->name = mem;
+                    mth->b = parse_args(p);
+                    desig = mth;
+                } else {
+                    struct node *f = mknode(p, N_FIELD);
+                    f->a = desig;
+                    f->name = mem;
+                    desig = f;
+                }
             }
-            if (p->cur.kind == TK_EQ) {
+            if (desig->kind == N_METHOD) {
+                n = desig;                      /* a method call statement */
+            } else if (p->cur.kind == TK_EQ) {
                 advance(p);
                 n = mknode(p, N_ASSIGN);
                 n->b = desig;                   /* indexed element or field target */
@@ -1651,23 +1864,38 @@ parse_statement(struct parser *p, struct node ***tail)
             return;
         }
         if (p->cur.kind == TK_DOT) {
-            /* record field assignment: var.field = expr */
+            /* record field assignment var.field = expr, or a method call
+               var.m(args) (possibly through a field chain) */
             struct node *base = mknode(p, N_VAR);
             base->name = name;
             while (p->cur.kind == TK_DOT) {
-                struct node *f = mknode(p, N_FIELD);
+                char *mem;
                 advance(p);
                 if (p->cur.kind != TK_IDENT)
-                    perr(p, "expected a field name after '.'");
-                f->a = base;
-                f->name = ident_text(p);
+                    perr(p, "expected a field or method name after '.'");
+                mem = ident_text(p);
                 advance(p);
-                base = f;
+                if (p->cur.kind == TK_LPAREN) {
+                    struct node *mth = mknode(p, N_METHOD);
+                    mth->a = base;
+                    mth->name = mem;
+                    mth->b = parse_args(p);
+                    base = mth;
+                } else {
+                    struct node *f = mknode(p, N_FIELD);
+                    f->a = base;
+                    f->name = mem;
+                    base = f;
+                }
             }
-            n = mknode(p, N_ASSIGN);
-            n->b = base;                        /* field target */
-            expect(p, TK_EQ, "expected '=' in an assignment");
-            n->a = parse_expr(p);
+            if (base->kind == N_METHOD) {
+                n = base;                       /* a method call statement */
+            } else {
+                n = mknode(p, N_ASSIGN);
+                n->b = base;                    /* field target */
+                expect(p, TK_EQ, "expected '=' in an assignment");
+                n->a = parse_expr(p);
+            }
             **tail = n; *tail = &n->next;
             return;
         }

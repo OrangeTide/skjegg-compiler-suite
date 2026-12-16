@@ -70,14 +70,17 @@ defined before it is used, the same rule `PROC` and `FN` follow.
 ## Types
 
 ```ebnf
-Type       = ScalarType | VectorType | RecordType | ProcType .
+Type       = ScalarType | VectorType | MapType | RecordType | RefType | ProcType .
 RecordType = IDENTIFIER .                 (* a record type declared with TYPE *)
+RefType    = 'REF' RecordType .           (* a heap pointer to a record *)
 ScalarType = 'INT'       (* 64-bit signed integer *)
            | 'FLOAT'     (* 64-bit IEEE double *)
            | 'BYTE'      (* 8-bit unsigned, 0..255 *)
            | 'STRING' .
 VectorType = 'VECTOR' 'OF' Type .
-ProcType   = 'PROC' '(' [ ScalarType { ',' ScalarType } ] ')' .
+MapType    = 'MAP' 'OF' ScalarType 'TO' ScalarType .
+ProcType   = 'PROC' '(' [ ScalarType { ',' ScalarType } ] ')'
+           | 'FN' '(' [ ScalarType { ',' ScalarType } ] ')' 'AS' ScalarType .
 ```
 
 `BYTE` exists mainly for buffer and array work. A `BYTE` promotes to `INT` in
@@ -93,7 +96,13 @@ reference to data that lives elsewhere. The scalar types and records built only
 from scalars are plain values.
 
 A `PROC(...)` type is a procedure value: a reference to a `PROC` that takes the
-listed scalar parameters and returns nothing. The parameter types list the
+listed scalar parameters and returns nothing. An `FN(...) AS T` type is a
+function pointer: a reference to an `FN` that takes the listed scalar parameters
+and returns the scalar type `T`. `@name` of an `FN` yields such a pointer
+(carrying its return type), and calling the holding variable, `fp(args)`, calls
+through it and yields the result; `@name` of a `PROC` yields a void procedure
+value as before. A function pointer whose return is not a scalar has no
+function-pointer form. The parameter types list the
 scalar types the procedure takes (`PROC(FLOAT)`, `PROC(INT, INT)`, `PROC()`); a
 procedure value carries no return, so only `PROC` routines, never `FN`, have
 one. A value of this type is produced by `@name` (the procedure-value operator,
@@ -111,7 +120,8 @@ not records or vectors.
 
 ```ebnf
 DimStmt   = 'DIM' DimItem { ',' DimItem } .
-DimItem   = IDENTIFIER [ '(' ConstExprList ')' ] 'AS' Type .
+DimItem   = IDENTIFIER [ '(' ConstExprList ')' ] 'AS' Type [ '=' Init ] .
+Init      = ConstExpr | '{' ConstExprList '}' .
 ConstStmt = 'CONST' IDENTIFIER '=' ConstExpr { ',' IDENTIFIER '=' ConstExpr } .
 EnumStmt  = 'ENUM' EnumItem { ',' EnumItem }
           | 'ENUM' NEWLINE { EnumItem { ',' EnumItem } NEWLINE } 'ENDENUM' .
@@ -134,6 +144,17 @@ ConstExprList = ConstExpr { ',' ConstExpr } .
   a variable local to that routine. The `Type` may be a record type or
   `VECTOR OF T`, so `DIM e AS Enemy`, `DIM enemies(64) AS Enemy`, and
   `DIM bullets AS VECTOR OF Bullet` are all declarations.
+- A `DIM` may give a starting value with `= Init`. A scalar takes `= value`, an
+  array a braced row-major list `= { v0, v1, ... }`, and each value is a
+  constant expression folded at compile time. `DIM level AS INT = 1`,
+  `DIM sq(6) AS INT = {0, 1, 4, 9, 16, 25}`, and
+  `DIM board(3, 3) AS BYTE = {1, 0, 0, 0, 1, 0, 0, 0, 1}` are all initialized.
+  Fewer values than the array holds leaves the rest at zero; more values than it
+  holds is an error. The variable is still ordinary writable storage, just with
+  a known starting state: a module-scope `DIM` bakes the image into the data
+  segment, a local `DIM` fills the values on each entry to the routine. An
+  initializer is supported for `INT` and `BYTE` variables so far (`FLOAT`,
+  `STRING`, record, and vector initializers are not yet accepted).
 
 BASIDE's `AT addr` mapped-array form (binding a `DIM` onto a memory address) is a
 host-memory facility and is not part of skjegg's core BASIC.
@@ -163,8 +184,36 @@ Field    = IDENTIFIER [ '(' ConstExprList ')' ] 'AS' Type ( ':' | NEWLINE ) .
 ```
 
 A record groups named fields. A field may be a scalar, a `STRING`, an array, a
-nested record, or a vector. A record built only from scalars is a plain value,
-copied on assignment and when passed without `REF`.
+nested record, a vector, or a `REF T` pointer to a record (see Heap pointers). A
+record built only from scalars is a plain value, copied on assignment and when
+passed without `REF`.
+
+A field line `EMBED T` lays type `T`'s fields in and promotes them, so an
+embedded field is reached as if it were declared directly (`s.x`, not
+`s.point.x`). This is composition, not inheritance: there is no overriding and
+no retroactive extension. An embed may sit at any offset in the record, and
+embeds nest (a `Sprite` that embeds an `Entity` that embeds a `Point` promotes
+all their fields). Because the embedded type sits at a known offset, a record
+that embeds `T` can be passed where `T` or `REF T` is expected, with the base
+adjusted to the embedded part.
+
+```basic
+TYPE Entity
+    EMBED Point         ' promotes x and y
+    hp AS INT
+ENDTYPE
+```
+
+Two records of the same type compare for equality with `=` and `<>`, which test
+every field and yield `1` or `0`, so a record is usable in an `IF` or `WHILE`
+condition. A scalar field compares by value and a `STRING` field by its bytes.
+Comparing a record with a different record type, or with a non-record, is a
+compile-time error. Both sides are by-value records; an opaque exported `TYPE`
+is a handle and compares by identity, like any handle.
+
+`PRINT` of a whole record writes its fields in declaration order, separated by a
+single space: an `INT` or `BYTE` field as a number, a `FLOAT` as a float, and a
+`STRING` field as its text.
 
 ### Vectors
 
@@ -178,6 +227,38 @@ change a vector are:
   it is cheap but does not preserve the order of the remaining elements.
 - `CLEAR v` empties the vector.
 
+### Maps
+
+A `MAP OF K TO V` is an associative array: a growable table that maps keys to
+values. The key type `K` is `INT` or `STRING` (a `BYTE` key is accepted and
+treated as `INT`); the value type `V` is a scalar or `STRING`. The key type is
+part of the map's type, so a `MAP OF INT TO INT` and a `MAP OF STRING TO INT`
+are different, incompatible types, and a key of the wrong kind is a compile
+error. Like a vector, a map variable is a handle that starts empty.
+
+- `m(key) = value` inserts or overwrites.
+- `m(key)` reads. Reading a key that is not present yields the value type's zero
+  and never inserts it, so use `HASKEY` to tell an absent key from a stored zero.
+- `HASKEY(m, key)` is `1` when the key is present, else `0`.
+- `COUNT(m)` is the entry count.
+- `REMOVE m, key` deletes one key.
+- `CLEAR m` empties the map, which stays usable.
+
+A string key is compared by its bytes. A `MAP` is passed to a routine by
+reference, like a `VECTOR` (write the parameter as `m AS MAP OF K TO V`, no
+`REF`), so a callee may insert into or edit the caller's map; the argument's key
+and value types must match the parameter's.
+
+```basic
+DIM score AS MAP OF STRING TO INT
+score("hero") = 10
+score("boss") = 20
+PRINT score("hero")             ' 10
+PRINT COUNT(score)              ' 2
+PRINT HASKEY(score, "npc")      ' 0
+REMOVE score, "boss"
+```
+
 `COUNT(v)` is the element count. An index outside `0 .. COUNT(v) - 1` is a
 runtime fault. A vector grows on demand, so its storage moves as it fills; a
 value of vector type is a handle, so assigning one vector to another, or passing
@@ -185,11 +266,70 @@ one to a routine, shares the same elements rather than copying them. A record
 element is reached through a field, `v(i).field`, or copied whole with `v(i) = r`
 and `r = v(i)`. `FOR EACH` walks a vector the same way it walks an array.
 
+### Heap pointers (REF, NEW, FREE)
+
+A `REF T` value is a pointer to a heap-allocated record of type `T`. Unlike a
+vector or map, a record reached through a pointer is managed by hand: `NEW`
+allocates it and `FREE` releases it.
+
+- `DIM p AS REF T` declares a pointer variable. It starts `0` (null).
+- `NEW T` allocates a zeroed `T` on the heap and yields a pointer to it. The
+  record type must have a known layout (a `TYPE` declared in this program, not an
+  imported opaque type).
+- `FREE p` releases the record `p` points at. Freeing `0`, or freeing the same
+  block twice, is a safe no-op; using a pointer after it is freed is not checked.
+- `0` is the null pointer. `p = 0`, `p <> q`, and `p = q` compare pointers by
+  identity (do they refer to the same record), not by content.
+- `p.field` reads or writes a field through the pointer, dereferencing it. A
+  field may itself be `REF T`, so `p.link.field` follows a chain. A field typed
+  `REF T` where `T` is the record being declared gives a self-referential node,
+  the basis for linked lists and trees.
+- A `REF T` value passes to a routine by value (the pointer is copied, both names
+  then refer to the same record), and an `FN` may return one (`FN ... AS REF T`).
+
+A `REF T` field or pointer variable holds one machine pointer, so its width
+follows the target. The heap is a coalescing free-list allocator: a freed block
+is reused by a later `NEW`, and adjacent freed blocks merge, so a build-and-free
+loop does not grow without bound. The language has no `PEEK`, `POKE`, or raw
+address arithmetic; a pointer only ever names a record of its declared type.
+
+```basic
+TYPE Node
+  num AS INT
+  nxt AS REF Node       ' a self-referential pointer field
+ENDTYPE
+
+DIM head AS REF Node
+DIM p AS REF Node
+DIM i AS INT
+
+head = 0
+FOR i = 1 TO 3          ' push 1, 2, 3 onto the front
+  p = NEW Node
+  p.num = i
+  p.nxt = head
+  head = p
+NEXT i
+
+p = head               ' walk and release the list
+WHILE p <> 0
+  PRINT p.num
+  head = p.nxt
+  FREE p
+  p = head
+ENDWHILE
+```
+
+A mutually recursive pair of types cannot both hold a `REF` to the other, since a
+`REF` field's target type must already be declared (or be the enclosing type);
+self-reference is the supported recursive case.
+
 ## Procedures and functions
 
 ```ebnf
-ProcDecl    = 'PROC' IDENTIFIER '(' [ ParamList ] ')' StatementList 'ENDPROC' .
-FnDecl      = 'FN' IDENTIFIER '(' [ ParamList ] ')' 'AS' RetList StatementList 'ENDFN' .
+ProcDecl    = 'PROC' [ Receiver ] IDENTIFIER '(' [ ParamList ] ')' StatementList 'ENDPROC' .
+FnDecl      = 'FN' [ Receiver ] IDENTIFIER '(' [ ParamList ] ')' 'AS' RetList StatementList 'ENDFN' .
+Receiver    = '(' IDENTIFIER 'AS' RecordType ')' .   (* a method; the receiver *)
 RetList     = Type { ',' Type } .
 ParamList   = Param { ',' Param } .
 Param       = [ 'REF' ] IDENTIFIER [ '(' ConstExprList ')' ] 'AS' Type .
@@ -202,13 +342,40 @@ ForwardDecl = 'DECLARE' ( 'PROC' IDENTIFIER '(' [ ParamList ] ')'
   (`FN minmax(a AS INT, b AS INT) AS INT, INT`), each a scalar or `STRING`, used
   only where every value has a place (a multiple assignment, an argument list, a
   `PRINT` item, or statement position). At most 8 values.
-- `REF` applies only to a record parameter, passing it by reference. A record
-  parameter without `REF` is passed by value. Arrays and vectors are always by
-  reference, so `REF` on them is not allowed. Scalars and `STRING` are passed by
-  value.
+- The `REF` parameter modifier applies only to a record parameter, passing that
+  record by reference. A record parameter without `REF` is passed by value.
+  Arrays and vectors are always by reference, so the modifier on them is not
+  allowed. Scalars and `STRING` are passed by value. (This leading `REF` is the
+  by-reference modifier; a parameter whose type is `REF T`, a heap pointer, is a
+  separate thing and is passed by value like any pointer.)
 - `RETURN` leaves a routine early. In an `FN` it carries an expression of the
   return type, or one per value. In a `PROC` it carries none. An `FN` that reaches
   `ENDFN` without a `RETURN` is an error.
+
+### Methods
+
+A `PROC` or `FN` may name a receiver in parentheses before the method name,
+making it a method of that record type. The receiver passes by reference, so the
+method writes through to the record. A method is called with the dot,
+`recv.name(args)`, which lowers to passing `recv` as the receiver.
+
+```basic
+PROC (self AS Point) shift(dx AS INT, dy AS INT)
+    self.x = self.x + dx
+    self.y = self.y + dy
+ENDPROC
+
+p.shift(3, 4)           ' sugar for passing p as the receiver
+PRINT p.sum()
+```
+
+A method belongs to its receiver type, so the same method name may exist on
+several types; the call is resolved at compile time by the receiver's type, with
+no vtable. A method is reached on a variable or a record vector or array element
+(`squad(2).shift(1, 1)`). Methods
+promote through `EMBED` the same way fields do: a method written for `T` is
+callable on any record that embeds `T`, with the receiver adjusted to the
+embedded part.
 
 ## Statements
 
@@ -372,10 +539,11 @@ MulOp = '*' | '/' | 'MOD' | 'DIV'
 `=` is assignment only in statement position; inside an expression it is the
 equality operator. `DIV` is integer division; `/` produces a `FLOAT`.
 
-`@name` yields the procedure value of a named `PROC` (a code pointer), a value
-of the matching `PROC(...)` type. It is the one use of `@`. A `Selector` call on
-a procedure-typed designator, `cb(args)`, is an indirect call through the value
-rather than a call to a routine of that name.
+`@name` yields the code pointer of a named routine: a `PROC(...)` value for a
+`PROC`, or an `FN(...) AS T` function pointer for an `FN` (carrying its return
+type). It is the one use of `@`. A `Selector` call on such a designator,
+`cb(args)`, is an indirect call through the value rather than a call to a routine
+of that name; through a function pointer it yields the result.
 
 | Level | Operators | Associativity |
 |-------|-----------|---------------|
@@ -541,11 +709,11 @@ used as identifiers:
 ABS     AND     APPEND  AS      ASC     AT      ATN     ATN2
 BAND    BIN$    BNOT    BOR     BXOR    BYTE
 CASE    CEIL    CHR$    CLAMP   CLEAR   CONST   COS     COSD    COUNT
-DECLARE DIM     DIV     EACH    ELSE    ELSEIF  END     ENDCASE ENDENUM ENDFN
+DECLARE DIM     DIV     EACH    ELSE    ELSEIF  EMBED   END     ENDCASE ENDENUM ENDFN
 ENDIF   ENDPROC ENDTYPE ENDWHILE ENUM   EXIT
-FIX$    FLOAT   FLOOR   FN      FOR     HEX$    IF      IN      INPUT
+FIX$    FLOAT   FLOOR   FN      FOR     FREE    HASKEY  HEX$    IF      IN      INPUT
 INSTR   INT     LCASE$  LEFT$   LEN     LERP    LJUST$
-MAX     MID$    MIN     MOD     NEXT    NOT     OF      OR      PRINT   PROC
+MAP     MAX     MID$    MIN     MOD     NEW     NEXT    NOT     OF      OR      PRINT   PROC
 REF     REM     REMOVE  REPEAT  RETURN  RIGHT$  RJUST$  RND     ROUND
 SEED    SGN     SHL     SHR     SIN     SIND    SPACE$  SQR     STEP    STR$
 STRING  STRING$ TAB     TAN     TAND    THEN    TIME    TO      TYPE

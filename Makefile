@@ -121,11 +121,21 @@ else
 A64_ASM_DEP :=
 endif
 QEMU_A64 ?= qemu-aarch64
+# A hosted arm64 binary (the native AOT output and the in-process JIT drivers,
+# built against the cross glibc) is dynamically linked, so qemu-aarch64 must
+# find its ELF interpreter at run time.  When the interpreter is not installed
+# at the standard /lib path, -L points qemu at the cross toolchain's sysroot.
+# A64_SYSROOT auto-detects the usual Debian/Ubuntu cross sysroot (and is
+# overridable); it applies only to A64_RUN, never to QEMU_A64.  The libc and
+# per-backend corpus lanes use QEMU_A64 on statically linked binaries and make
+# path-based syscalls (statx on "/"): a -L sysroot there would remap paths
+# inconsistently, so stat and fstat of "/" would disagree.
+A64_SYSROOT ?= $(wildcard /usr/aarch64-linux-gnu)
 # How to run an arm64 binary on this host: directly on an arm64 host (an Apple
 # Silicon Mac or an arm64 Linux box, where the in-process JIT and native AOT
 # output run without emulation), through qemu-aarch64 on any other host.  Used
 # by the in-process JIT test lanes, whose driver binary is host-native.
-A64_RUN := $(if $(HOST_IS_ARM64),,$(QEMU_A64))
+A64_RUN := $(if $(HOST_IS_ARM64),,$(QEMU_A64)$(if $(A64_SYSROOT), -L $(A64_SYSROOT)))
 # The in-process RV32 JIT driver is a hosted program (mmap/stdio/malloc), which
 # the rv64 riscv64-linux-gnu toolchain cannot build for rv32 (no ilp32 glibc
 # multilib).  zig cc bundles an rv32 libc, so it cross-builds the driver; it runs
@@ -2856,7 +2866,7 @@ PHONY += test-jit-arm64-high
 test-jit-arm64-high: build/skj-jit-arm64
 	@t=tests/cc_t081_varargs_stdarg.c; want=`cat tests/cc_t081_varargs_stdarg.exitcode`; \
 	 set +e; \
-	 SKJ_JIT_MAP_HIGH=1 $(QEMU_A64) ./build/skj-jit-arm64 $$t >build/jit-arm64-high.out 2>&1; \
+	 SKJ_JIT_MAP_HIGH=1 $(A64_RUN) ./build/skj-jit-arm64 $$t >build/jit-arm64-high.out 2>&1; \
 	 rc=$$?; set -e; \
 	 if [ "$$rc" -ne "$$want" ]; then \
 	     echo "FAIL: skj-jit-arm64 (guest >4GB) exit $$rc, want $$want"; \
@@ -2868,7 +2878,7 @@ test-jit-arm64-high: build/skj-jit-arm64
 ## the per-instruction oracle and the exit-code suite do not give on their own).
 PHONY += check-jit-arm64-disasm
 check-jit-arm64-disasm: build/skj-jit-arm64
-	@JIT="$(CURDIR)/build/skj-jit-arm64" RUNNER="$(QEMU_A64)" \
+	@JIT="$(CURDIR)/build/skj-jit-arm64" RUNNER="$(A64_RUN)" \
 	 OBJDUMP="aarch64-linux-gnu-objdump" sh tests/run-jit-disasm.sh
 
 ## The JIT div-by-zero guard (TRAP_GUARDED): a runtime divide by zero must raise
@@ -2882,7 +2892,7 @@ test-jit-trap: build/skj-jit
 
 PHONY += test-jit-trap-arm64
 test-jit-trap-arm64: build/skj-jit-arm64
-	@rc=0; $(QEMU_A64) ./build/skj-jit-arm64 tests/jit_divzero.c >/dev/null 2>&1 || rc=$$?; \
+	@rc=0; $(A64_RUN) ./build/skj-jit-arm64 tests/jit_divzero.c >/dev/null 2>&1 || rc=$$?; \
 	 if [ "$$rc" -eq 70 ]; then echo "PASS  jit-trap (arm64, exit 70)"; \
 	 else echo "FAIL  jit-trap (arm64, exit $$rc, want 70)"; exit 1; fi
 
@@ -6356,7 +6366,7 @@ test-basic-proc-errors: build/skj-bc
 	 done; \
 	 grep -q "takes a procedure value of a different signature" \
 	   build/perr_mismatch.err || { echo "FAIL: signature mismatch message"; fail=1; }; \
-	 grep -q "only a PROC has a procedure value" \
+	 grep -q "has no function pointer" \
 	   build/perr_fn.err || { echo "FAIL: @FN message"; fail=1; }; \
 	 grep -q "an FN cannot return a PROC" \
 	   build/perr_ret.err || { echo "FAIL: PROC return message"; fail=1; }; \
