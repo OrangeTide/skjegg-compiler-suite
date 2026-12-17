@@ -33,6 +33,8 @@ static const char *const kw_names[KW_COUNT_] = {
     "MAP", "HASKEY",
     "EMBED",
     "NEW", "FREE",
+    "LOG", "EXP",
+    "DATA", "READ", "RESTORE",
 };
 
 const char *

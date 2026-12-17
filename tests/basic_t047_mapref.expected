@@ -1,0 +1,11 @@
+count=2
+hero score=10 lives=3
+boss score=20
+hero now=99
+ghost is null
+has hero=1 has ghost=0
+identity
+distinct
+aliased=99
+alias lives=7
+done

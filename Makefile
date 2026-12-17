@@ -3614,7 +3614,7 @@ PHONY += FORCE
 FORCE:
 
 PHONY += check
-check: build/skj-mooc build/skj-pc build/skj-bc $(SCM_TESTS:tests/%.scm=build/%) $(MOO_TESTS:tests/%.moo=build/%) $(MOO_TOY_TESTS:tests/%.moo=build/%) $(PAS_TESTS_NOFLOAT:tests/%.pas=build/%) $(BAS_TESTS_CF:tests/%.bas=build/%) test-basic-bmi test-basic-module test-basic-import test-basic-import-qual test-basic-opaque test-basic-opaque-qual test-basic-external test-basic-handle-types test-basic-proc-errors test-basic-example test-basic-heap test-pc-units test-pc-gc-sections
+check: build/skj-mooc build/skj-pc build/skj-bc $(SCM_TESTS:tests/%.scm=build/%) $(MOO_TESTS:tests/%.moo=build/%) $(MOO_TOY_TESTS:tests/%.moo=build/%) $(PAS_TESTS_NOFLOAT:tests/%.pas=build/%) $(BAS_TESTS_CF:tests/%.bas=build/%) test-basic-bmi test-basic-module test-basic-import test-basic-import-qual test-basic-opaque test-basic-opaque-qual test-basic-external test-basic-handle-types test-basic-proc-errors test-basic-ref-errors test-basic-data-errors test-basic-example test-basic-heap test-pc-units test-pc-gc-sections
 	@sh tests/run-tests.sh "$(QEMU)"
 
 ## RISC-V per-test rules: tests/<name>.scm -> build/rv/<name>.s -> .o -> binary
@@ -6372,6 +6372,51 @@ test-basic-proc-errors: build/skj-bc
 	   build/perr_ret.err || { echo "FAIL: PROC return message"; fail=1; }; \
 	 test $$fail -eq 0 \
 	   && echo "PASS: procedure-type mismatches rejected (signature, @FN, FN return)"; \
+	 exit $$fail
+
+## REF edge cases that must fail to compile: taking the address of a BYTE local
+## (its slot is word-sized, so it is not a REF BYTE), and a dispatch-table
+## element storing a pointer of the wrong signature. Host-only, no backend.
+PHONY += test-basic-ref-errors
+test-basic-ref-errors: build/skj-bc
+	@fail=0; \
+	 if ./build/skj-bc -o /dev/null \
+	      tests/basic_err_ref_bytelocal.bas 2>build/referr_bytelocal.err; then \
+	   echo "FAIL: basic_err_ref_bytelocal compiled but should have been rejected"; \
+	   fail=1; \
+	 fi; \
+	 grep -q "address of a BYTE local" \
+	   build/referr_bytelocal.err || { echo "FAIL: BYTE-local address message"; fail=1; }; \
+	 if ./build/skj-bc -o /dev/null \
+	      tests/basic_err_dispatch_sig.bas 2>build/referr_dispatch.err; then \
+	   echo "FAIL: basic_err_dispatch_sig compiled but should have been rejected"; \
+	   fail=1; \
+	 fi; \
+	 grep -q "different signature" \
+	   build/referr_dispatch.err || { echo "FAIL: dispatch signature message"; fail=1; }; \
+	 test $$fail -eq 0 \
+	   && echo "PASS: REF edge cases rejected (BYTE-local address, dispatch signature)"; \
+	 exit $$fail
+
+PHONY += test-basic-data-errors
+test-basic-data-errors: build/skj-bc
+	@fail=0; \
+	 if ./build/skj-bc -o /dev/null \
+	      tests/basic_err_data_toplevel.bas 2>build/dataerr_toplevel.err; then \
+	   echo "FAIL: basic_err_data_toplevel compiled but should have been rejected"; \
+	   fail=1; \
+	 fi; \
+	 grep -q "DATA must be a top-level" \
+	   build/dataerr_toplevel.err || { echo "FAIL: DATA top-level message"; fail=1; }; \
+	 if ./build/skj-bc -o /dev/null \
+	      tests/basic_err_read_scalar.bas 2>build/dataerr_scalar.err; then \
+	   echo "FAIL: basic_err_read_scalar compiled but should have been rejected"; \
+	   fail=1; \
+	 fi; \
+	 grep -q "READ needs a scalar" \
+	   build/dataerr_scalar.err || { echo "FAIL: READ scalar-target message"; fail=1; }; \
+	 test $$fail -eq 0 \
+	   && echo "PASS: DATA/READ edge cases rejected (DATA top-level, READ scalar target)"; \
 	 exit $$fail
 
 build/bmi_selftest: basic/bmi_selftest.c basic/bmi.c ir/util.c ir/arena.c basic/basic.h ir/target.h | build
