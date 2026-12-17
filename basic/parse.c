@@ -178,15 +178,27 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
     if (outpt)
         *outpt = NULL;
 
-    /* REF <record> : a heap pointer to a record type. The target is named by a
-       bare identifier, or `Module.Type` for a qualified-imported opaque type,
-       exactly as a plain record type is. */
+    /* REF <type> : a typed pointer. The pointee is a scalar (INT, FLOAT, BYTE),
+       or a record type named by a bare identifier or `Module.Type` (for a
+       qualified-imported opaque type), exactly as a plain record type is. The
+       pointee kind rides in *velem (TY_DECL_INT/FLOAT/BYTE, or TY_DECL_RECORD
+       with *recname set), mirroring how a VECTOR carries its element kind. */
     if (is_kw(p, KW_REF)) {
         char *rn;
         struct mod_ent *m;
+        int pointee;
         advance(p);                 /* REF */
+        pointee = scalar_decl_type(p);
+        if (pointee == TY_DECL_INT || pointee == TY_DECL_FLOAT
+            || pointee == TY_DECL_BYTE) {
+            if (velem)
+                *velem = pointee;
+            return TY_DECL_REF;
+        }
+        if (pointee == TY_DECL_STRING)
+            perr(p, "REF STRING is not supported yet");
         if (p->cur.kind != TK_IDENT)
-            perr(p, "REF must name a record type");
+            perr(p, "REF must name INT, FLOAT, BYTE, or a record type");
         rn = ident_text(p);
         advance(p);
         if (p->cur.kind == TK_DOT && (m = mod_lookup(p, rn)) != NULL) {
@@ -200,6 +212,8 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
         }
         if (recname)
             *recname = rn;
+        if (velem)
+            *velem = TY_DECL_RECORD;
         return TY_DECL_REF;
     }
 
@@ -217,9 +231,22 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
         if (kt == TY_DECL_BYTE)
             kt = TY_DECL_INT;       /* a BYTE key is treated as INT */
         expect_kw(p, KW_TO, "expected TO in MAP OF K TO V");
+        if (is_kw(p, KW_REF)) {     /* MAP OF K TO REF <record>: pointer value */
+            char *vrn = NULL;
+            int vpointee = -1;
+            decl_type_spec(p, &vrn, &vpointee, NULL, NULL, NULL);   /* "REF X" */
+            if (vpointee != TY_DECL_RECORD)
+                perr(p, "a MAP TO a REF to a scalar is not supported yet; "
+                        "a MAP TO a REF to a record type is");
+            *mkey = kt;
+            *mval = TY_DECL_REF;    /* the record name rides in recname */
+            if (recname)
+                *recname = vrn;
+            return TY_DECL_MAP;
+        }
         vt = scalar_decl_type(p);
         if (vt < 0)
-            perr(p, "a MAP value is INT, FLOAT, BYTE, or STRING");
+            perr(p, "a MAP value is INT, FLOAT, BYTE, STRING, or REF <record>");
         *mkey = kt;
         *mval = vt;
         if (recname)
@@ -279,24 +306,30 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
         return TY_DECL_PROC;
     }
 
-    /* VECTOR OF <element>: the element is a scalar, STRING, or record type
-       (a vector of a vector is not allowed). */
+    /* VECTOR OF <element>: the element is a scalar, STRING, record type, record
+       pointer (REF T), or PROC/FN pointer (a vector of a vector is not allowed). */
     if (is_kw(p, KW_VECTOR)) {
         char *ename = NULL;
-        int et;
+        int et, epointee = -1;
+        struct node *ept = NULL;
         advance(p);                 /* VECTOR */
         expect_kw(p, KW_OF, "expected OF after VECTOR");
-        et = decl_type_spec(p, &ename, NULL, NULL, NULL, NULL);
+        et = decl_type_spec(p, &ename, &epointee, &ept, NULL, NULL);
         if (et < 0)
             perr(p, "VECTOR OF needs an element type");
         if (et == TY_DECL_VECTOR)
             perr(p, "a VECTOR OF a VECTOR is not supported");
-        if (et == TY_DECL_PROC)
-            perr(p, "a VECTOR OF a PROC is not supported");
+        if (et == TY_DECL_MAP)
+            perr(p, "a VECTOR OF a MAP is not supported");
+        if (et == TY_DECL_REF && epointee != TY_DECL_RECORD)
+            perr(p, "a VECTOR OF a REF to a scalar is not supported yet; "
+                    "a VECTOR OF a REF to a record type is");
         if (recname)
             *recname = ename;       /* element record name, or NULL */
         if (velem)
-            *velem = et;
+            *velem = et;            /* TY_DECL_REF/TY_DECL_PROC mark pointer elements */
+        if (outpt)
+            *outpt = ept;           /* the element's PROC/FN signature, if any */
         return TY_DECL_VECTOR;
     }
 
@@ -374,6 +407,8 @@ builtin_of_kw(int kw)
     case KW_SIND:  return BF_SIND;
     case KW_COSD:  return BF_COSD;
     case KW_TAND:  return BF_TAND;
+    case KW_LOG:   return BF_LOG;
+    case KW_EXP:   return BF_EXP;
     case KW_VAL:       return BF_VAL;
     case KW_VALINT:    return BF_VALINT;
     case KW_SPACE:     return BF_SPACE;
@@ -399,12 +434,23 @@ parse_primary(struct parser *p)
     struct node *n;
 
     if (p->cur.kind == TK_KEYWORD && p->cur.keyword == KW_NEW) {
-        /* NEW <Type> : allocate a zeroed heap record, yielding a REF pointer. */
+        /* NEW <Type> : allocate a zeroed heap value, yielding a REF pointer. The
+           type is a scalar (INT/FLOAT/BYTE), kept in n->velem, or a record type
+           named by an identifier (n->sval), optionally Module.Type qualified. */
         struct mod_ent *m;
+        int sc;
         advance(p);                 /* NEW */
-        if (p->cur.kind != TK_IDENT)
-            perr(p, "NEW must name a record type");
         n = mknode(p, N_NEW);
+        n->velem = -1;
+        sc = scalar_decl_type(p);
+        if (sc == TY_DECL_INT || sc == TY_DECL_FLOAT || sc == TY_DECL_BYTE) {
+            n->velem = sc;
+            return n;
+        }
+        if (sc == TY_DECL_STRING)
+            perr(p, "NEW STRING is not supported yet");
+        if (p->cur.kind != TK_IDENT)
+            perr(p, "NEW must name INT, FLOAT, BYTE, or a record type");
         n->sval = ident_text(p);
         advance(p);
         if (p->cur.kind == TK_DOT && (m = mod_lookup(p, n->sval)) != NULL) {
@@ -496,26 +542,38 @@ parse_primary(struct parser *p)
             n = mknode(p, N_VAR);
             n->name = name;
         }
-        /* record field access var.field / v(i).field, or a method call
-           recv.name(args) when the name is followed by '(' */
-        while (p->cur.kind == TK_DOT) {
-            char *mem;
-            advance(p);
-            if (p->cur.kind != TK_IDENT)
-                perr(p, "expected a field or method name after '.'");
-            mem = ident_text(p);
-            advance(p);
-            if (p->cur.kind == TK_LPAREN) {
-                struct node *mth = mknode(p, N_METHOD);
-                mth->a = n;
-                mth->name = mem;
-                mth->b = parse_args(p);
-                n = mth;
+        /* postfix chain: a field access var.field / v(i).field, a method call
+           recv.name(args), or a call through a code pointer that is itself an
+           expression, e.g. a dispatch-table element ops(k)(x). A '(' right after
+           a designator (not a bare name, which parse_args already consumed) is a
+           call through the value that designator yields. */
+        for (;;) {
+            if (p->cur.kind == TK_DOT) {
+                char *mem;
+                advance(p);
+                if (p->cur.kind != TK_IDENT)
+                    perr(p, "expected a field or method name after '.'");
+                mem = ident_text(p);
+                advance(p);
+                if (p->cur.kind == TK_LPAREN) {
+                    struct node *mth = mknode(p, N_METHOD);
+                    mth->a = n;
+                    mth->name = mem;
+                    mth->b = parse_args(p);
+                    n = mth;
+                } else {
+                    struct node *f = mknode(p, N_FIELD);
+                    f->a = n;
+                    f->name = mem;
+                    n = f;
+                }
+            } else if (p->cur.kind == TK_LPAREN) {
+                struct node *ic = mknode(p, N_CALLPTR);
+                ic->a = n;              /* the callee designator */
+                ic->b = parse_args(p);
+                n = ic;
             } else {
-                struct node *f = mknode(p, N_FIELD);
-                f->a = n;
-                f->name = mem;
-                n = f;
+                break;
             }
         }
         return n;
@@ -911,8 +969,6 @@ parse_dim(struct parser *p, struct node ***tail)
             if (t < 0)
                 perr(p, "a DIM variable needs a type (INT, FLOAT, BYTE, "
                         "STRING, a record type, VECTOR OF one, or PROC(...))");
-            if (t == TY_DECL_PROC && n->a)
-                perr(p, "an array of PROC values is not supported");
             n->op = t;
             n->sval = rn;               /* record type name, or NULL */
             n->velem = velem;           /* VECTOR element type, else -1 */
@@ -1487,6 +1543,8 @@ parse_fn(struct parser *p)
         perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
     if (t == TY_DECL_PROC)
         perr(p, "an FN cannot return a PROC(...) value");
+    if (t == TY_DECL_REF && n->velem != TY_DECL_RECORD)
+        perr(p, "an FN returning a REF to a scalar is not supported yet");
     n->op = t;
     if (p->cur.kind == TK_COMMA)
         perr(p, "multiple FN return values are not yet supported");
@@ -1533,6 +1591,8 @@ parse_declare(struct parser *p)
             perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
         if (t == TY_DECL_PROC)
             perr(p, "an FN cannot return a PROC(...) value");
+        if (t == TY_DECL_REF && n->velem != TY_DECL_RECORD)
+            perr(p, "an FN returning a REF to a scalar is not supported yet");
         n->op = t;
         if (p->cur.kind == TK_COMMA)
             perr(p, "multiple FN return values are not yet supported");
@@ -1597,6 +1657,86 @@ parse_input(struct parser *p)
     return n;
 }
 
+/* DATA Const { ',' Const } .  A top-level line of constant items that join the
+   program's single DATA pool in source order. Each item is a string literal or
+   an optionally signed number; the item node is N_STR, N_INT, or N_FLT. */
+static struct node *
+parse_data(struct parser *p)
+{
+    struct node *n = mknode(p, N_DATA);
+    struct node **tail = &n->a;
+
+    advance(p);                                 /* DATA */
+    for (;;) {
+        struct node *item;
+        int neg = 0;
+
+        if (p->cur.kind == TK_STRING_LIT) {
+            item = parse_string(p);
+        } else {
+            if (p->cur.kind == TK_MINUS || p->cur.kind == TK_PLUS) {
+                neg = (p->cur.kind == TK_MINUS);
+                advance(p);
+            }
+            if (p->cur.kind == TK_INT_LIT) {
+                item = mknode(p, N_INT);
+                item->ival = neg ? -(long)p->cur.int_val : (long)p->cur.int_val;
+                advance(p);
+            } else if (p->cur.kind == TK_FLOAT_LIT) {
+                item = mknode(p, N_FLT);
+                item->fval = neg ? -p->cur.float_val : p->cur.float_val;
+                advance(p);
+            } else {
+                perr(p, "a DATA item must be a number or a string literal");
+                return NULL;
+            }
+        }
+        *tail = item;
+        tail = &item->next;
+        if (p->cur.kind == TK_COMMA) {
+            advance(p);
+            continue;
+        }
+        break;
+    }
+    return n;
+}
+
+/* READ Target { ',' Target } .  Each target is a scalar designator: a variable,
+   an array or vector element, or a record field. It takes the next pool item,
+   converted to the target's type. */
+static struct node *
+parse_read(struct parser *p)
+{
+    struct node *n = mknode(p, N_READ);
+    struct node **tail = &n->a;
+
+    advance(p);                                 /* READ */
+    for (;;) {
+        struct node *t;
+        if (p->cur.kind != TK_IDENT)
+            perr(p, "expected a variable, element, or field after READ");
+        t = parse_primary(p);
+        *tail = t;
+        tail = &t->next;
+        if (p->cur.kind == TK_COMMA) {
+            advance(p);
+            continue;
+        }
+        break;
+    }
+    return n;
+}
+
+/* RESTORE .  Reset the pool read cursor to the first item. */
+static struct node *
+parse_restore(struct parser *p)
+{
+    struct node *n = mknode(p, N_RESTORE);
+    advance(p);                                 /* RESTORE */
+    return n;
+}
+
 /* TypeDecl = 'TYPE' IDENT NEWLINE { Field } 'ENDTYPE' .
    Field = IDENT 'AS' Type ( ':' | NEWLINE ) .  Scalar and STRING fields so far;
    array, nested-record, and vector fields are a later phase. */
@@ -1650,7 +1790,13 @@ parse_type(struct parser *p)
         fld->name = ident_text(p);
         advance(p);
         expect_kw(p, KW_AS, "expected AS in a field");
-        t = decl_type_spec(p, &rn, NULL, NULL, NULL, NULL);
+        {
+            int fvelem = -1;
+            t = decl_type_spec(p, &rn, &fvelem, NULL, NULL, NULL);
+            if (t == TY_DECL_REF && fvelem != TY_DECL_RECORD)
+                perr(p, "a REF field must name a record type; a REF to a scalar "
+                        "field is not supported yet");
+        }
         if (t < 0)
             perr(p, "a field needs a type");
         if (t == TY_DECL_PROC)
@@ -1755,6 +1901,9 @@ parse_statement(struct parser *p, struct node ***tail)
         case KW_EXIT:   n = parse_exit(p);   **tail = n; *tail = &n->next; return;
         case KW_RETURN: n = parse_return(p); **tail = n; *tail = &n->next; return;
         case KW_INPUT:  n = parse_input(p);  **tail = n; *tail = &n->next; return;
+        case KW_DATA:   n = parse_data(p);   **tail = n; *tail = &n->next; return;
+        case KW_READ:   n = parse_read(p);   **tail = n; *tail = &n->next; return;
+        case KW_RESTORE:n = parse_restore(p);**tail = n; *tail = &n->next; return;
         case KW_WAIT:
             n = mknode(p, N_WAIT);
             advance(p);                 /* WAIT */
@@ -1827,29 +1976,39 @@ parse_statement(struct parser *p, struct node ***tail)
             desig->name = name;
             desig->a = parse_args(p);
             /* a trailing chain makes it a record-element field target
-               (v(i).field = expr) or a method call (v(i).m(args)) */
-            while (p->cur.kind == TK_DOT) {
-                char *mem;
-                advance(p);
-                if (p->cur.kind != TK_IDENT)
-                    perr(p, "expected a field or method name after '.'");
-                mem = ident_text(p);
-                advance(p);
-                if (p->cur.kind == TK_LPAREN) {
-                    struct node *mth = mknode(p, N_METHOD);
-                    mth->a = desig;
-                    mth->name = mem;
-                    mth->b = parse_args(p);
-                    desig = mth;
+               (v(i).field = expr), a method call (v(i).m(args)), or a call
+               through a dispatch-table element (ops(k)(args)) */
+            for (;;) {
+                if (p->cur.kind == TK_DOT) {
+                    char *mem;
+                    advance(p);
+                    if (p->cur.kind != TK_IDENT)
+                        perr(p, "expected a field or method name after '.'");
+                    mem = ident_text(p);
+                    advance(p);
+                    if (p->cur.kind == TK_LPAREN) {
+                        struct node *mth = mknode(p, N_METHOD);
+                        mth->a = desig;
+                        mth->name = mem;
+                        mth->b = parse_args(p);
+                        desig = mth;
+                    } else {
+                        struct node *f = mknode(p, N_FIELD);
+                        f->a = desig;
+                        f->name = mem;
+                        desig = f;
+                    }
+                } else if (p->cur.kind == TK_LPAREN) {
+                    struct node *ic = mknode(p, N_CALLPTR);
+                    ic->a = desig;
+                    ic->b = parse_args(p);
+                    desig = ic;
                 } else {
-                    struct node *f = mknode(p, N_FIELD);
-                    f->a = desig;
-                    f->name = mem;
-                    desig = f;
+                    break;
                 }
             }
-            if (desig->kind == N_METHOD) {
-                n = desig;                      /* a method call statement */
+            if (desig->kind == N_METHOD || desig->kind == N_CALLPTR) {
+                n = desig;                      /* a method or indirect call */
             } else if (p->cur.kind == TK_EQ) {
                 advance(p);
                 n = mknode(p, N_ASSIGN);

@@ -1777,6 +1777,93 @@ __basic_input_str(void)
     return r;
 }
 
+/* ---- DATA / READ / RESTORE pool ----
+
+   main registers three parallel arrays the compiler laid out, one cell per pool
+   item: a tag byte (0 INT, 1 FLOAT, 2 STRING), an 8-byte value cell (the INT, or
+   the FLOAT's IEEE-754 bit pattern), and a pointer cell (a string object's
+   address for a string item, else zero). READ advances a cursor; RESTORE resets
+   it. The three-array layout keeps the image free of any cross-ABI struct
+   padding. */
+
+static const signed char *bdata_tag;
+static const long long   *bdata_num;
+static void * const      *bdata_str;
+static int bdata_count;
+static int bdata_pos;
+
+void
+__basic_data_init(const void *tag, const void *num, const void *str, int count)
+{
+    bdata_tag = (const signed char *)tag;
+    bdata_num = (const long long *)num;
+    bdata_str = (void * const *)str;
+    bdata_count = count;
+    bdata_pos = 0;
+}
+
+void
+__basic_data_restore(void)
+{
+    bdata_pos = 0;
+}
+
+static void
+data_out_of(void)
+{
+    static const char m[] = "basic: out of DATA\n";
+    write(2, m, (int)sizeof(m) - 1);
+    exit(1);
+}
+
+static void
+data_mismatch(void)
+{
+    static const char m[] = "basic: READ type mismatch\n";
+    write(2, m, (int)sizeof(m) - 1);
+    exit(1);
+}
+
+/* READ into an INT or BYTE: an INT item is exact. A FLOAT item is a type error
+   (the freestanding runtime has no double-to-integer helper, and a decimal item
+   belongs in a FLOAT target); a STRING item is a type error too. */
+long long
+__basic_data_read_int(void)
+{
+    if (bdata_pos >= bdata_count)
+        data_out_of();
+    if (bdata_tag[bdata_pos] != 0)
+        data_mismatch();
+    return bdata_num[bdata_pos++];
+}
+
+/* READ into a FLOAT: a FLOAT item is its stored bit pattern; an INT item is
+   promoted (through the integer-to-double helper, so no libgcc convert is
+   pulled in); a STRING item is a type error. Returned as the double's bits. */
+long long
+__basic_data_read_float_bits(void)
+{
+    if (bdata_pos >= bdata_count)
+        data_out_of();
+    if (bdata_tag[bdata_pos] == 2)
+        data_mismatch();
+    if (bdata_tag[bdata_pos] == 1)
+        return bdata_num[bdata_pos++];
+    return __basic_i64tof_bits(bdata_num[bdata_pos++]);
+}
+
+/* READ into a STRING: a string item is its object's address; a number is a type
+   error. */
+void *
+__basic_data_read_str(void)
+{
+    if (bdata_pos >= bdata_count)
+        data_out_of();
+    if (bdata_tag[bdata_pos] != 2)
+        data_mismatch();
+    return (void *)bdata_str[bdata_pos++];
+}
+
 /* The ',' print separator advances to the next item with a single space. The
    column-aligned tabbing of the spec is a later refinement. */
 void
@@ -2156,6 +2243,101 @@ __basic_tand_bits(double deg)
     double r = force_round(deg * BR_DEG2RAD);
     double c = cos_reduced(r);
     u.d = c == 0.0 ? 0.0 : force_round(sin_reduced(r) / c);
+    return u.i;
+}
+
+/* ---- exponential and natural logarithm ----
+ *
+ * Both reduce to a small interval where a short series is accurate to about ten
+ * significant digits, in the same freestanding, no-libm style as the trig above,
+ * with every step wrapped in force_round so the result is identical on every
+ * backend. */
+
+#define BR_LN2    0.69314718055994530942     /* ln 2 */
+#define BR_INVLN2 1.44269504088896340736     /* 1 / ln 2 */
+#define BR_SQRT2  1.41421356237309504880     /* sqrt 2 */
+
+/* e^x. Reduce x = k*ln2 + r with k = round(x/ln2) so |r| <= ln2/2 ~ 0.3466, then
+   e^x = 2^k * e^r. e^r is a degree-8 Taylor series (the tail past r^8/8! is below
+   1e-11 on that interval); 2^k scales by halving or doubling an integer number of
+   times. A magnitude past the double range saturates rather than looping long. */
+static double
+exp_full(double x)
+{
+    /* 1/0! .. 1/8!, highest-degree coefficient first for a Horner evaluation. */
+    static const double c[9] = {
+        0.00002480158730158730, 0.00019841269841269841,
+        0.00138888888888888889, 0.00833333333333333333,
+        0.04166666666666666667, 0.16666666666666666667,
+        0.5, 1.0, 1.0
+    };
+    double k, r, er, p2;
+    int ki, i;
+
+    if (x > 709.0)
+        return 1.0e308 * 10.0;              /* +inf: above the double range */
+    if (x < -745.0)
+        return 0.0;                         /* underflows to zero */
+
+    k = force_round(x * BR_INVLN2);
+    ki = (int)(k < 0.0 ? k - 0.5 : k + 0.5);    /* nearest integer */
+    r = force_round(x - force_round((double)ki * BR_LN2));
+
+    er = c[0];
+    for (i = 1; i < 9; i++)
+        er = force_round(force_round(er * r) + c[i]);
+
+    p2 = 1.0;
+    if (ki >= 0)
+        for (i = 0; i < ki; i++) p2 = force_round(p2 * 2.0);
+    else
+        for (i = 0; i < -ki; i++) p2 = force_round(p2 * 0.5);
+
+    return force_round(er * p2);
+}
+
+/* ln(x) for x > 0; a non-positive argument yields 0, as SQR does. Reduce
+   x = m * 2^e with m in [sqrt(1/2), sqrt(2)) so ln x = e*ln2 + ln m, then
+   ln m = 2*(s + s^3/3 + s^5/5 + ...) with s = (m-1)/(m+1), |s| <= 0.1716, which
+   the degree-4 (in s^2) series resolves past ten decimal places. */
+static double
+log_full(double x)
+{
+    static const double c[5] = {
+        0.11111111111111111111,             /* 1/9 */
+        0.14285714285714285714,             /* 1/7 */
+        0.2,                                /* 1/5 */
+        0.33333333333333333333,             /* 1/3 */
+        1.0
+    };
+    double m = x, s, t, e = 0.0;
+
+    if (x <= 0.0)
+        return 0.0;
+
+    while (m >= 2.0)  { m = force_round(m * 0.5); e += 1.0; }
+    while (m < 1.0)   { m = force_round(m * 2.0); e -= 1.0; }
+    if (m >= BR_SQRT2) { m = force_round(m * 0.5); e += 1.0; }
+
+    s = force_round(force_round(m - 1.0) / force_round(m + 1.0));
+    t = force_round(s * s);
+    return force_round(force_round(e * BR_LN2)
+                       + force_round(2.0 * force_round(s * poly(c, 5, t))));
+}
+
+long long
+__basic_log_bits(double x)
+{
+    union { double d; long long i; } u;
+    u.d = log_full(x);
+    return u.i;
+}
+
+long long
+__basic_exp_bits(double x)
+{
+    union { double d; long long i; } u;
+    u.d = exp_full(x);
     return u.i;
 }
 

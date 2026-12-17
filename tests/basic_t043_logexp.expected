@@ -1,0 +1,11 @@
+exp0=1.0
+log1=0.0
+logneg=0.0
+logzero=0.0
+e_ok=1
+ln2_ok=1
+exp2_ok=1
+logexp_ok=1
+explog_ok=1
+mono_ok=1
+logmono_ok=1

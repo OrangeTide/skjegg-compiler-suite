@@ -6,6 +6,47 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.74.0
+
+The BASIC dialect generalizes its REF pointer from records to any scalar and to
+pointer collections, gains inline `DATA`/`READ`/`RESTORE` constant data, and
+adds the `LOG` and `EXP` math builtins.
+
+#### Added
+- `LOG` (natural logarithm) and `EXP` (e to the x) join the core math builtins.
+  Both are computed without libm and wrapped in the same rounding step as the
+  trig family, so results are bit-identical on every backend. A non-positive
+  `LOG` argument yields 0, as `SQR` does; `EXP` saturates past the double range.
+- Typed scalar pointers: `REF` generalizes from `REF <record>` to `REF INT`,
+  `REF FLOAT`, and `REF BYTE`, as variables and parameters. A scalar pointer
+  stands for its pointee wherever a value is expected and is a pointer only
+  where a pointer is expected: `p = 5` writes through, `p = @x` or `p = NEW INT`
+  reseats, reading `p` yields the pointee. `NEW`, `FREE`, null, and
+  identity-compare carry over from the record case unchanged.
+- `@` takes the address of a module-scope global scalar and of a local `INT` or
+  `FLOAT` scalar. The address of a local is its frame slot, valid only while the
+  frame lives (no escape check, as in C). A `BYTE` local is rejected because its
+  slot is word-sized; a global `BYTE`, true one-byte storage, stays addressable.
+- `VECTOR OF REF <record>` and `MAP OF K TO REF <record>` hold record pointers.
+  An element or value reads as a record handle, so `v(i).field` and
+  `m(key).field` reach a field through it; `= p`, `= 0`, and `= NEW T` reseat it
+  rather than copying a record; elements and values compare by identity; and
+  `FREE v(i)` or `FREE m(key)` releases the pointee. An absent map key reads as
+  null. These are distinct from `VECTOR OF T`, which stores whole records by
+  value.
+- Dispatch tables: a `PROC`/`FN` pointer may be an array or vector element, so
+  `DIM ops(n) AS FN(INT) AS INT` builds a jump table and `ops(k)(x)` indexes the
+  table then calls the selected entry. `VECTOR OF FN(...)` grows one with
+  `APPEND`. An element takes only a pointer of the element's own signature,
+  checked at compile time; entries start null.
+- Inline constant data: a program's `DATA` lines form one ordered pool of
+  string or optionally signed numeric literals, collected program-wide in source
+  order. `READ` takes the next item into any scalar designator (a variable, an
+  array or vector element, or a record field), with integer-to-float promotion;
+  `RESTORE` rewinds the cursor. `DATA` is a top-level statement only. Running
+  past the last item, or reading a kind that does not suit the target, is a
+  runtime fault.
+
 ### 0.73.0
 
 The BASIC dialect gains associative maps, whole-record value semantics, record

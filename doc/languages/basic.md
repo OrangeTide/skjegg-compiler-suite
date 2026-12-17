@@ -72,13 +72,13 @@ defined before it is used, the same rule `PROC` and `FN` follow.
 ```ebnf
 Type       = ScalarType | VectorType | MapType | RecordType | RefType | ProcType .
 RecordType = IDENTIFIER .                 (* a record type declared with TYPE *)
-RefType    = 'REF' RecordType .           (* a heap pointer to a record *)
+RefType    = 'REF' ( 'INT' | 'FLOAT' | 'BYTE' | RecordType ) .  (* a typed pointer *)
 ScalarType = 'INT'       (* 64-bit signed integer *)
            | 'FLOAT'     (* 64-bit IEEE double *)
            | 'BYTE'      (* 8-bit unsigned, 0..255 *)
            | 'STRING' .
 VectorType = 'VECTOR' 'OF' Type .
-MapType    = 'MAP' 'OF' ScalarType 'TO' ScalarType .
+MapType    = 'MAP' 'OF' ScalarType 'TO' ( ScalarType | RefType ) .
 ProcType   = 'PROC' '(' [ ScalarType { ',' ScalarType } ] ')'
            | 'FN' '(' [ ScalarType { ',' ScalarType } ] ')' 'AS' ScalarType .
 ```
@@ -112,9 +112,19 @@ API that registers a frame callback, `RequestFrame(@Draw)`, where the host calls
 back once per frame. A procedure value is a plain code pointer, so a `PROC(...)`
 parameter also binds a foreign callback type across an `EXTERNAL` declaration. A
 `PROC(...)` type is written where a scalar type is, in a `DIM` or a parameter;
-it is not yet a record field, a vector element, or an `FN` return, and the
-parameters it lists are scalar types only (`INT`, `FLOAT`, `BYTE`, `STRING`),
-not records or vectors.
+it is not yet a record field or an `FN` return, and the parameters it lists are
+scalar types only (`INT`, `FLOAT`, `BYTE`, `STRING`), not records or vectors.
+
+A `PROC`/`FN` pointer is also an array or vector element, giving a dispatch
+table (a jump table). `DIM ops(n) AS FN(INT) AS INT` is an array of function
+pointers and `DIM acts(n) AS PROC(INT)` an array of void callbacks; a
+`VECTOR OF FN(INT) AS INT` grows on demand. An element is assigned a pointer,
+`ops(k) = @routine` (or `APPEND v, @routine` for a vector), and called through
+with a second argument list, `ops(k)(x)`: the first parentheses index the table,
+the second call the selected pointer. An element takes only a pointer of the
+element's own signature, checked at compile time; elements start null (calling a
+null entry is undefined, as for any function pointer). `FOR EACH` over a dispatch
+table is not supported; walk it by index.
 
 ## Declarations
 
@@ -291,7 +301,71 @@ A `REF T` field or pointer variable holds one machine pointer, so its width
 follows the target. The heap is a coalescing free-list allocator: a freed block
 is reused by a later `NEW`, and adjacent freed blocks merge, so a build-and-free
 loop does not grow without bound. The language has no `PEEK`, `POKE`, or raw
-address arithmetic; a pointer only ever names a record of its declared type.
+address arithmetic; a pointer only ever names a value of its declared type.
+
+A record pointer is also a `VECTOR` element or a `MAP` value: `VECTOR OF REF T`
+is a growable list of record pointers and `MAP OF K TO REF T` maps keys to them.
+Each element or value holds one pointer. `v(i)` and `m(key)` read as a record
+handle, so `v(i).field` reaches a field through the pointer, `v(i) = p` and
+`v(i) = 0` reseat the element (they do not copy the record), `APPEND v, p` adds a
+pointer, and `v(i) = NEW T` stores a fresh allocation. The element compares by
+identity (`v(0) <> v(1)`) and `FREE v(i)` releases what it points at. This is
+distinct from `VECTOR OF T`, which stores whole records by value. `FOR EACH` over
+a vector of pointers is not yet supported; walk it by index. A `VECTOR` or `MAP`
+of a scalar pointer (`REF INT` and the like) is not yet supported.
+
+#### Pointers to scalars
+
+`T` may also be a scalar, `REF INT`, `REF FLOAT`, or `REF BYTE`, giving a typed
+pointer to a scalar value. A scalar pointer follows one rule: it stands for its
+pointee wherever a value is expected (an automatic dereference), and it is a
+pointer only where a pointer is expected.
+
+- `DIM p AS REF INT` declares one; it starts `0` (null). `NEW INT` (or `FLOAT`,
+  `BYTE`) allocates a zeroed scalar on the heap and yields a pointer; `FREE p`
+  releases it.
+- `@x` is the address of `x`, a `REF` to its type. `x` may be a module-scope
+  global scalar or a local scalar. The address of a local is the slot's address
+  and stays valid only while the frame that owns it lives: pass it down into a
+  call (as `swap` does below) freely, but do not store it where it outlives the
+  routine, and do not return it. The compiler does not check this; a dangling
+  pointer to a dead frame is the programmer's responsibility, as it is in C. A
+  `BYTE` local is the one exception: its slot is word-sized (so a `BYTE`
+  parameter can receive a full-width argument), so its address is not a
+  `REF BYTE` and `@` rejects it. A global `BYTE`, which is true one-byte
+  storage, is addressable, as are `INT` and `FLOAT` locals.
+- Reading `p` yields the pointee: `PRINT p` prints the value it points at, and
+  `p + 1` adds one to that value.
+- Assigning reseats or writes through by the right side's type. A `REF` right
+  side reseats the pointer: `p = NEW INT`, `p = @x`, `p = q`, `p = 0`. A scalar
+  right side writes through to the pointee: `p = 5` stores 5 where `p` points,
+  and `p = p + 1` increments that value. Because `0` is the null pointer, `p = 0`
+  always reseats to null; to store the value zero through a pointer, assign it
+  from a variable or expression rather than the literal `0`.
+- `p = 0`, `p = q`, and `p <> q` compare pointers by identity. A scalar pointer
+  cannot be compared with a record pointer.
+- A `REF <scalar>` parameter passes a scalar by reference, so a routine can write
+  back through it:
+
+```basic
+PROC swap(a AS REF INT, b AS REF INT)
+  DIM t AS INT
+  t = a            ' read through a (dereference)
+  a = b + 0        ' b + 0 is an INT, so this writes through a
+  b = t
+ENDPROC
+
+DIM x AS INT
+DIM y AS INT
+x = 10 : y = 20
+swap(@x, @y)       ' x = 20, y = 10
+```
+
+Pointers to `INT`, `FLOAT`, and `BYTE` are supported as variables and
+parameters, and `@` takes the address of a global or local scalar. A `REF` to a
+`STRING`, a vector, a map, or an aggregate, a scalar pointer as a record field,
+vector element, map value, or `FN` return, and a pointer to a pointer are not
+yet supported.
 
 ```basic
 TYPE Node
@@ -393,6 +467,7 @@ SimpleStmt = AssignOrCall
            | DimStmt | ConstStmt | EnumStmt
            | ReturnStmt | ExitStmt
            | PrintStmt | InputStmt
+           | DataStmt | ReadStmt | RestoreStmt
            | WaitStmt
            | 'END' .
 
@@ -483,6 +558,56 @@ PrintSep  = ',' | ';' .
                A trailing separator suppresses the newline. *)
 
 InputStmt = 'INPUT' [ STRING_LITERAL ';' ] Designator { ',' Designator } .
+```
+
+### Inline data (DATA, READ, RESTORE)
+
+```ebnf
+DataStmt    = 'DATA' DataItem { ',' DataItem } .
+DataItem    = STRING_LITERAL | [ '+' | '-' ] ( INT_LITERAL | FLOAT_LITERAL ) .
+ReadStmt    = 'READ' Designator { ',' Designator } .
+RestoreStmt = 'RESTORE' .
+```
+
+A program's `DATA` lines form one ordered pool of constant items, read in turn
+by `READ`. Every `DATA` line in the program contributes its items in source
+order, wherever the lines appear, so the pool is independent of control flow. A
+`DATA` item is a string literal or an optionally signed numeric literal; it is a
+constant, not an expression. `DATA` is a top-level statement only. It is not
+allowed inside a routine or a nested block.
+
+`READ` takes the next pool item into each of its targets, left to right,
+advancing one shared read cursor. A target is any scalar designator: a variable,
+an array or vector element, or a record field. The item's kind must suit the
+target: a string item reads into a `STRING`, a numeric item into an `INT`,
+`BYTE`, or `FLOAT`. An integer item read into a `FLOAT` is promoted; the reverse,
+a decimal item read into an integer target, is a fault, as is a string into a
+number or a number into a `STRING`. Reading past the last item is a fault too
+(see Runtime faults).
+
+`RESTORE` resets the read cursor to the first item, so a later `READ` starts the
+pool over. There is no line-numbered form: a program has one pool and `RESTORE`
+always rewinds it to the start.
+
+```basic
+DIM n AS STRING
+DIM hp AS INT
+READ n, hp                      ' "Orc", 12
+PRINT n; " has "; hp; " hp"
+
+DIM tbl(3) AS INT
+DIM i AS INT
+FOR i = 0 TO 2
+  READ tbl(i)                   ' 3, 5, 8
+NEXT i
+
+RESTORE                         ' rewind: the next READ starts at "Orc" again
+DIM again AS STRING
+READ again                      ' "Orc"
+PRINT again
+
+DATA "Orc", 12
+DATA 3, 5, 8
 ```
 
 `PRINT` writes values at the console cursor. An `INT` prints in full; a `FLOAT`
@@ -591,9 +716,11 @@ value is computed before any store, so `x, y = y, x` swaps.
 A few conditions stop the program with a message on standard error and a nonzero
 exit status: a vector index outside `0 .. COUNT(v) - 1`, an integer `DIV` or
 `MOD` by zero, and, while range checking is on, a fixed-array subscript outside
-its declared bound (see Metacommands). A `FLOAT` divided by zero is not a fault
-(see Operand types and results). A program that reaches `END`, or runs off the
-end of its module-scope statements, exits with status 0.
+its declared bound (see Metacommands). A `READ` also faults when it runs past the
+last `DATA` item, or when the item's kind does not suit the target (see Inline
+data). A `FLOAT` divided by zero is not a fault (see Operand types and results).
+A program that reaches `END`, or runs off the end of its module-scope statements,
+exits with status 0.
 
 ## Metacommands
 
@@ -622,6 +749,7 @@ known only at run time and which are always range-checked.
 
 The core library is available without any import: the math functions `ABS`,
 `SGN`, `SQR`, `SIN`, `COS`, `TAN`, `ATN`, `ATN2`, `SIND`, `COSD`, `TAND`,
+`LOG`, `EXP`,
 `FLOOR`, `CEIL`, `ROUND`, `MIN`, `MAX`, `CLAMP`, `LERP`, `RND`, `SEED`, `TIME`,
 the conversions `INT`, `FLOAT`, `VAL`, `VALINT`, `ASC`, and the string functions
 `LEN`, `LEFT$`, `RIGHT$`, `MID$`, `INSTR`, `CHR$`, `STR$`, `UCASE$`, `LCASE$`,
@@ -631,17 +759,21 @@ the conversions `INT`, `FLOAT`, `VAL`, `VALINT`, `ASC`, and the string functions
 (The current `skj-bc` implements the string functions `LEN`, `ASC`, `INSTR`,
 `CHR$`, `STR$`, `LEFT$`, `RIGHT$`, `MID$`, `UCASE$`, and `LCASE$`; the numeric
 built-ins `ABS`, `SGN`, `MIN`, `MAX`, `CLAMP`, `FLOOR`, `CEIL`, `ROUND`,
-`LERP`, `SQR`, and the trigonometric functions `SIN`, `COS`, `TAN`, `ATN`,
-`ATN2`, `SIND`, `COSD`, and `TAND`; and the conversions `INT` and `FLOAT`.
+`LERP`, `SQR`, the trigonometric functions `SIN`, `COS`, `TAN`, `ATN`,
+`ATN2`, `SIND`, `COSD`, and `TAND`, and the natural logarithm `LOG` and
+exponential `EXP`; and the conversions `INT` and `FLOAT`.
 `ABS` keeps its argument's type, `SGN` yields an `INT`, and `MIN`, `MAX`,
 `CLAMP`, and `LERP` promote to `FLOAT` when any argument is a `FLOAT`. `INT`,
 `FLOOR`, `CEIL`, and `ROUND` yield an `INT`: `INT` truncates toward zero,
 `ROUND` rounds halves away from zero, and all four are exact over the signed
-32-bit range. `SQR` and the trigonometric functions return a `FLOAT`; the runtime
-computes them without libm. `SQR` is correctly rounded, while the trigonometric
-functions use short polynomials accurate to about seven to ten significant
-digits, so the shortest-round-trip printer shows that limit in the trailing
-digits. The results are identical on every target. The string and formatting helpers
+32-bit range. `SQR`, the trigonometric functions, `LOG`, and `EXP` return a
+`FLOAT`; the runtime computes them without libm. `SQR` is correctly rounded,
+while the trigonometric functions, `LOG`, and `EXP` use short polynomials over a
+reduced interval, accurate to about seven to ten significant digits, so the
+shortest-round-trip printer shows that limit in the trailing digits. `LOG` is
+the natural logarithm; a non-positive argument yields 0, as it does for `SQR`.
+`EXP` is the inverse, e raised to its argument, saturating to infinity or zero
+past the range of a `FLOAT`. The results are identical on every target. The string and formatting helpers
 `SPACE$`, `STRING$`, `HEX$`, `BIN$`, `FIX$`, `ZERO$`, `RJUST$`, and `LJUST$`
 are implemented, along with the conversions `VAL` (to `FLOAT`) and `VALINT`
 (to `INT`), which parse a leading number and ignore any trailing text.
@@ -709,12 +841,12 @@ used as identifiers:
 ABS     AND     APPEND  AS      ASC     AT      ATN     ATN2
 BAND    BIN$    BNOT    BOR     BXOR    BYTE
 CASE    CEIL    CHR$    CLAMP   CLEAR   CONST   COS     COSD    COUNT
-DECLARE DIM     DIV     EACH    ELSE    ELSEIF  EMBED   END     ENDCASE ENDENUM ENDFN
-ENDIF   ENDPROC ENDTYPE ENDWHILE ENUM   EXIT
+DATA    DECLARE DIM     DIV     EACH    ELSE    ELSEIF  EMBED   END     ENDCASE ENDENUM ENDFN
+ENDIF   ENDPROC ENDTYPE ENDWHILE ENUM   EXIT    EXP
 FIX$    FLOAT   FLOOR   FN      FOR     FREE    HASKEY  HEX$    IF      IN      INPUT
-INSTR   INT     LCASE$  LEFT$   LEN     LERP    LJUST$
+INSTR   INT     LCASE$  LEFT$   LEN     LERP    LJUST$  LOG
 MAP     MAX     MID$    MIN     MOD     NEW     NEXT    NOT     OF      OR      PRINT   PROC
-REF     REM     REMOVE  REPEAT  RETURN  RIGHT$  RJUST$  RND     ROUND
+READ    REF     REM     REMOVE  REPEAT  RESTORE RETURN  RIGHT$  RJUST$  RND     ROUND
 SEED    SGN     SHL     SHR     SIN     SIND    SPACE$  SQR     STEP    STR$
 STRING  STRING$ TAB     TAN     TAND    THEN    TIME    TO      TYPE
 UCASE$  UNTIL   VAL     VALINT  VECTOR  WAIT    WHEN    WHILE   ZERO$

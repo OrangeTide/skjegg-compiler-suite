@@ -71,6 +71,13 @@ typedef enum {
     /* heap pointers (REF <record>, NEW, FREE); REF already exists above. */
     KW_NEW, KW_FREE,
 
+    /* natural logarithm and exponential; appended to keep earlier ids fixed. */
+    KW_LOG, KW_EXP,
+
+    /* inline constant data (DATA / READ / RESTORE); appended to keep earlier
+       ids fixed. */
+    KW_DATA, KW_READ, KW_RESTORE,
+
     KW_COUNT_
 } Keyword;
 
@@ -155,6 +162,10 @@ enum node_kind {
     N_PARAM,      /* name; op = TY_DECL_* */
     N_RETURN,     /* a = return expression, or NULL in a PROC */
     N_CALL,       /* name; a = argument expression list (chained by ->next) */
+    N_CALLPTR,    /* a call through a code pointer that is itself an expression,
+                     e.g. a dispatch-table element ops(k)(x): a = the callee
+                     designator (yields a PROC/FN pointer value); b = argument
+                     list (chained by ->next) */
     N_METHOD,     /* a method call recv.name(args): name = method; a = receiver
                      designator; b = argument list (chained by ->next) */
     N_IMPORT,     /* an imported FN/PROC from another module; imp = its bmi_sym.
@@ -179,6 +190,16 @@ enum node_kind {
     N_REMOVE,     /* a = vector N_VAR; b = index expression */
     N_CLEAR,      /* a = vector N_VAR */
 
+    /* ---- inline constant data ---- */
+    N_DATA,       /* a top-level DATA line: a = a list of constant items (N_INT,
+                     N_FLT, or N_STR), chained by ->next, in source order. The
+                     whole program's DATA forms one ordered pool; op is set to 1
+                     once the pool builder has absorbed this node. */
+    N_READ,       /* READ t1, t2, ... : a = a list of target designators (N_VAR,
+                     an indexed element N_CALL, or a record field N_FIELD),
+                     chained by ->next. Each reads the next pool item. */
+    N_RESTORE,    /* RESTORE : reset the pool read cursor to the first item */
+
     /* ---- timing ---- */
     N_WAIT        /* a = milliseconds expression */
 };
@@ -200,6 +221,7 @@ enum {
     BF_SIN, BF_COS, BF_TAN, BF_ATN,    /* trig (radians) -> FLOAT */
     BF_ATN2,                           /* two-argument arctangent -> FLOAT */
     BF_SIND, BF_COSD, BF_TAND,         /* trig in degrees -> FLOAT */
+    BF_LOG, BF_EXP,                    /* natural log and exponential -> FLOAT */
     BF_VAL, BF_VALINT,                 /* string -> FLOAT / INT */
     BF_SPACE, BF_STRING, BF_HEX, BF_BIN, /* -> STRING */
     BF_FIX, BF_ZERO, BF_RJUST, BF_LJUST, /* formatting -> STRING */
