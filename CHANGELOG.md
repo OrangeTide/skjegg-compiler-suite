@@ -6,6 +6,33 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.75.0
+
+The BASIC dialect's vectors and maps move onto a reclaiming heap, and a local
+collection that does not escape its routine is now freed automatically. A
+ColdFire code-generation bug is fixed along the way.
+
+#### Changed
+- A `VECTOR` and a `MAP` allocate from the coalescing heap that record pointers
+  already use, not the leak-forever arena, so their storage can be reclaimed.
+  Growing a vector or rehashing a map frees the old buffer.
+- A local `VECTOR` or `MAP` is freed automatically when its routine returns, as
+  long as the compiler can prove its handle does not escape: it is not returned,
+  passed to another routine, or copied or reassigned into another name. A
+  collection whose `DIM` sits inside a loop is freed and rebuilt each iteration,
+  so a scratch collection rebuilt in a loop no longer grows memory without
+  bound. The reclaim is invisible: a program behaves the same whether or not a
+  given local is freed, it simply uses less memory. Strings, which are immutable
+  shared values, and the records a pointer collection points at, which are freed
+  by hand with `FREE`, are left alone. See `doc/languages/basic.md`.
+
+#### Fixed
+- ColdFire: a routine with enough 64-bit `INT` spills to reach the frame
+  boundary overwrote a saved register, corrupting a caller's value held in that
+  register across the call (for example `PRINT 10 + f(5)` could print a wrong
+  sum). The 64-bit spill slots now sit entirely within the frame, clear of the
+  saved-register block.
+
 ### 0.74.0
 
 The BASIC dialect generalizes its REF pointer from records to any scalar and to

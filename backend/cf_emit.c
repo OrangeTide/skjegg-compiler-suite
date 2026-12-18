@@ -119,8 +119,15 @@ fspill_byte_offset(struct ir_func *fn, int temp)
 static int
 i64spill_byte_offset(struct ir_func *fn, int temp)
 {
+    /* An i64 spill cell is 8 bytes, stored big-endian as hi at off, lo at
+       off - 4 (see i64_wd). off is therefore the cell's high word; the cell
+       spans [off - 4, off + 4). Shifting by (temp_spill + 4) tiles the cells
+       exactly inside the reserved i64 region [-frame_size, -base): the lowest
+       cell's low word lands at -frame_size, not below it. Using (temp_spill + 8)
+       instead placed that low word at -frame_size - 4, four bytes into the
+       callee-saved d2-d7 block, silently corrupting saved d7. */
     return -locals_size(fn) - fn->nspills * 4
-           - fn->nfspills * 8 - (fn->temp_spill[temp] + 8);
+           - fn->nfspills * 8 - (fn->temp_spill[temp] + 4);
 }
 
 static int

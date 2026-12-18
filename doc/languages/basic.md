@@ -276,6 +276,25 @@ one to a routine, shares the same elements rather than copying them. A record
 element is reached through a field, `v(i).field`, or copied whole with `v(i) = r`
 and `r = v(i)`. `FOR EACH` walks a vector the same way it walks an array.
 
+### Collection memory
+
+A `VECTOR` and a `MAP` live on the same coalescing heap the record pointers use
+(see below), not on a leak-forever arena, so their storage can be reclaimed. A
+local collection built in a routine is freed automatically when the routine
+returns, but only when the compiler can prove it does not escape: it is not
+returned, not passed to another routine (which could keep its handle), and not
+copied or reassigned into another name. A collection that does escape, and a
+module-scope collection, lives as long as whatever still refers to it, exactly as
+before. The reclaim is an implementation detail, not a visible semantic: a
+program behaves the same whether or not a given local is freed, it simply uses
+less memory. A collection whose `DIM` sits inside a loop is rebuilt and reclaimed
+each iteration, so rebuilding a scratch collection in a loop does not grow memory
+(reusing one across iterations with `CLEAR` avoids the rebuild entirely). Only a
+`VECTOR` and a `MAP` are reclaimed this way; a `STRING` is an immutable shared
+value and is not, and the records a `VECTOR OF REF T` or `MAP OF K TO REF T`
+points at are freed by hand with `FREE`, never by this pass (freeing the
+collection releases only its own backing store).
+
 ### Heap pointers (REF, NEW, FREE)
 
 A `REF T` value is a pointer to a heap-allocated record of type `T`. Unlike a
