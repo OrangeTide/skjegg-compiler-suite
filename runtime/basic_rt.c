@@ -680,16 +680,22 @@ __basic_ipow(long long base, long long exp)
 
 extern void *__moo_arena_alloc(int size);
 
+/* The reclaiming heap (defined below); strings, vectors, and maps allocate from
+   it so a collection the compiler proves dead at a routine's exit can be freed. */
+void *__basic_heap_alloc(int n);
+void  __basic_heap_free(void *p);
+
 struct bstr {
     int  len;
     char data[];
 };
 
-/* Allocate an uninitialized string object of len bytes. */
+/* Allocate an uninitialized string object of len bytes on the reclaiming heap
+   (see __basic_heap_alloc), so a string the compiler proves dead can be freed. */
 static struct bstr *
 str_alloc(int len)
 {
-    struct bstr *s = __moo_arena_alloc((int)sizeof(int) + len);
+    struct bstr *s = __basic_heap_alloc((int)sizeof(int) + len);
     s->len = len;
     return s;
 }
@@ -704,6 +710,16 @@ static struct bstr *
 bs(void *p)
 {
     return p ? (struct bstr *)p : &empty_str;
+}
+
+/* Release a string object. The null handle and the shared empty_str singleton
+   are left alone. Used by the escape-analysis reclaim, not by ordinary code. */
+void
+__basic_str_free(void *p)
+{
+    if (!p || p == &empty_str)
+        return;
+    __basic_heap_free(p);
 }
 
 /* Copy n bytes (a whole-record assignment or record argument copy). */
@@ -1304,9 +1320,9 @@ __basic_lcase(void *p)
 
    A BASIC VECTOR OF T is a handle: a pointer to a header whose data block holds
    len elements of esz bytes each, laid out like a fixed array so the compiler
-   reaches an element with the same load/store path. The block grows by doubling;
-   like a string, a grown vector leaves its old block in the bump-allocated arena
-   (there is no free), so growth never moves a header, only its data. */
+   reaches an element with the same load/store path. The block grows by doubling.
+   Header and data live on the reclaiming heap (see __basic_heap_alloc); growth
+   frees the old data block and never moves the header, only its data. */
 
 extern void exit(int status);
 
@@ -1322,11 +1338,13 @@ static void
 bvec_grow(struct bvec *v)
 {
     int ncap = v->cap ? v->cap * 2 : 4;
-    char *nd = __moo_arena_alloc(ncap * v->esz);
+    char *nd = __basic_heap_alloc(ncap * v->esz);
     int i, n = v->len * v->esz;
 
     for (i = 0; i < n; i++)
         nd[i] = v->data[i];
+    if (v->data)
+        __basic_heap_free(v->data);
     v->data = nd;
     v->cap = ncap;
 }
@@ -1335,12 +1353,28 @@ bvec_grow(struct bvec *v)
 void *
 __basic_vec_new(int esz)
 {
-    struct bvec *v = __moo_arena_alloc((int)sizeof(struct bvec));
+    struct bvec *v = __basic_heap_alloc((int)sizeof(struct bvec));
     v->len = 0;
     v->cap = 0;
     v->esz = esz;
     v->data = 0;
     return v;
+}
+
+/* Release a vector: its data block, then its header. A null handle is a no-op.
+   For a VECTOR OF REF record (TY_HANDLE elements) this frees only the backing
+   store, never the pointees; those are owned by NEW/FREE. Used by the escape-
+   analysis reclaim, not by ordinary code. */
+void
+__basic_vec_free(void *h)
+{
+    struct bvec *v = h;
+
+    if (!v)
+        return;
+    if (v->data)
+        __basic_heap_free(v->data);
+    __basic_heap_free(v);
 }
 
 /* COUNT(v): the number of elements. */
@@ -1423,16 +1457,17 @@ __basic_vec_clear(void *h)
 
 /* ---- maps (MAP OF K TO V) ----
 
-   A BASIC MAP is a handle to a chained hash table on the shared arena, holding
-   `count` entries across `nbucket` buckets (a power of two). A key is an INT
-   (ikey) or a STRING handle (skey); the value sits in one 8-aligned slot (every
-   map value is a scalar, a BYTE, or a pointer-width STRING handle, so it fits
-   eight bytes), of which the compiler writes and reads valsz. The table grows by
-   doubling when the load factor passes 2, relinking entries by their stored
-   hash (an entry never moves, so a value pointer handed back stays valid).
-   Like a vector it never frees: REMOVE unlinks and CLEAR empties, both leaving
-   the nodes in the arena. INT and STRING keys take separate `_i` / `_s` entry
-   points, chosen by the compiler from the map's key type. */
+   A BASIC MAP is a handle to a chained hash table on the reclaiming heap (see
+   __basic_heap_alloc), holding `count` entries across `nbucket` buckets (a power
+   of two). A key is an INT (ikey) or a STRING handle (skey); the value sits in
+   one 8-aligned slot (every map value is a scalar, a BYTE, or a pointer-width
+   STRING handle, so it fits eight bytes), of which the compiler writes and reads
+   valsz. The table grows by doubling when the load factor passes 2, relinking
+   entries by their stored hash and freeing the old bucket array (an entry never
+   moves, so a value pointer handed back stays valid). REMOVE unlinks and CLEAR
+   empties, both leaving the nodes on the heap; __basic_map_free releases the
+   whole table. INT and STRING keys take separate `_i` / `_s` entry points,
+   chosen by the compiler from the map's key type. */
 
 struct bmap_ent {
     struct bmap_ent *next;
@@ -1484,17 +1519,41 @@ bmap_hash_s(void *p)
 void *
 __basic_map_new(int keykind, int valsz)
 {
-    struct bmap *m = __moo_arena_alloc((int)sizeof(struct bmap));
+    struct bmap *m = __basic_heap_alloc((int)sizeof(struct bmap));
     int i;
 
     m->keykind = keykind;
     m->valsz = valsz;
     m->count = 0;
     m->nbucket = 8;
-    m->buckets = __moo_arena_alloc((int)sizeof(struct bmap_ent *) * m->nbucket);
+    m->buckets = __basic_heap_alloc((int)sizeof(struct bmap_ent *) * m->nbucket);
     for (i = 0; i < m->nbucket; i++)
         m->buckets[i] = 0;
     return m;
+}
+
+/* Release a map: every entry node, then the bucket array, then the header. A
+   null handle is a no-op. String keys and STRING / REF-record values are not
+   freed here; a key or value handle is owned by its own type. Used by the
+   escape-analysis reclaim, not by ordinary code. */
+void
+__basic_map_free(void *h)
+{
+    struct bmap *m = h;
+    int i;
+
+    if (!m)
+        return;
+    for (i = 0; i < m->nbucket; i++) {
+        struct bmap_ent *e = m->buckets[i];
+        while (e) {
+            struct bmap_ent *next = e->next;
+            __basic_heap_free(e);
+            e = next;
+        }
+    }
+    __basic_heap_free(m->buckets);
+    __basic_heap_free(m);
 }
 
 int
@@ -1508,7 +1567,7 @@ static void
 bmap_grow(struct bmap *m)
 {
     int ncap = m->nbucket * 2;
-    struct bmap_ent **nb = __moo_arena_alloc((int)sizeof(*nb) * ncap);
+    struct bmap_ent **nb = __basic_heap_alloc((int)sizeof(*nb) * ncap);
     int i;
 
     for (i = 0; i < ncap; i++)
@@ -1523,6 +1582,7 @@ bmap_grow(struct bmap *m)
             e = next;
         }
     }
+    __basic_heap_free(m->buckets);
     m->buckets = nb;
     m->nbucket = ncap;
 }
@@ -1532,7 +1592,7 @@ static struct bmap_ent *
 bmap_insert(struct bmap *m, unsigned hash)
 {
     int b = (int)(hash & (unsigned)(m->nbucket - 1));
-    struct bmap_ent *e = __moo_arena_alloc((int)sizeof(struct bmap_ent));
+    struct bmap_ent *e = __basic_heap_alloc((int)sizeof(struct bmap_ent));
 
     e->hash = hash;
     e->ikey = 0;

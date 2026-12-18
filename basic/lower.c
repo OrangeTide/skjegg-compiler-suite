@@ -133,6 +133,14 @@ struct var {
     int         is_global;      /* storage is a module-scope global at gsym, not a
                                    frame slot; every access uses gsym's address */
     char       *gsym;           /* the global's assembler symbol (is_global only) */
+    int         managed;        /* a local VECTOR/MAP the escape pass reclaims: its
+                                   slot is zeroed at entry, each DIM of it frees the
+                                   prior handle before building a new one, and every
+                                   routine exit frees it (see the C1 pass below) */
+    int         pending;        /* a managed local declared up front by the pre-pass
+                                   but not yet reached by its DIM: invisible to name
+                                   lookup so a use before the DIM is still rejected.
+                                   The DIM clears it. */
 };
 static struct var *vars;
 static int         nvars, var_cap;
@@ -659,8 +667,8 @@ static int
 var_find(const char *name)
 {
     for (int i = 0; i < nvars; i++)
-        if (strcmp(vars[i].name, name) == 0)
-            return i;
+        if (!vars[i].pending && strcmp(vars[i].name, name) == 0)
+            return i;       /* a pending managed local is not yet in scope */
     /* A module-scope global is visible from any function. Import a local alias
        (a copy, so is_global and gsym come with it) and the vars[] access paths
        below reach the global through its symbol without further change. */
@@ -4346,60 +4354,269 @@ lower_control(struct node *n)
     }
 }
 
+/* Declare a vector variable from its N_DIM node (type decode only, no storage
+   built), returning its vars[] index. Shared by the plain DIM path and the
+   managed-local pre-pass. */
+static int
+declare_vector(struct node *n)
+{
+    int ety, erec = -1;
+
+    if (n->a)
+        die("line %d: a VECTOR has no fixed bound; drop the '(...)'", n->line);
+    if (n->velem == TY_DECL_RECORD) {
+        erec = rec_lookup(n->sval);
+        if (erec < 0)
+            die("line %d: unknown record type '%s'", n->line, n->sval);
+        if (rec_tbl[erec].opaque && rec_tbl[erec].nfields == 0)
+            die("line %d: VECTOR OF an opaque TYPE is not supported", n->line);
+        ety = TY_RECORD;
+    } else if (n->velem == TY_DECL_REF) {       /* VECTOR OF REF <record> */
+        erec = rec_lookup(n->sval);
+        if (erec < 0)
+            die("line %d: unknown record type '%s'", n->line, n->sval);
+        ety = TY_HANDLE;                        /* element holds one pointer */
+    } else if (n->velem == TY_DECL_PROC) {      /* VECTOR OF PROC/FN pointer */
+        erec = ptype_from_node(n->ptype, n->line);
+        ety = TY_PROC;
+    } else {
+        ety = decl_to_ty(n->velem);
+    }
+    var_declare_vector(n->name, ety, erec, n->line);
+    return var_find(n->name);
+}
+
+/* Declare a map variable from its N_DIM node, returning its vars[] index. */
+static int
+declare_map(struct node *n)
+{
+    int valty, valrec = -1;
+
+    if (n->a)
+        die("line %d: a MAP has no fixed bound; drop the '(...)'", n->line);
+    if (n->mval == TY_DECL_REF) {               /* MAP OF K TO REF <record> */
+        valrec = rec_lookup(n->sval);
+        if (valrec < 0)
+            die("line %d: unknown record type '%s'", n->line, n->sval);
+        valty = TY_HANDLE;
+    } else {
+        valty = decl_to_ty(n->mval);
+    }
+    var_declare_map(n->name, (n->mkey == TY_DECL_STRING) ? 1 : 0, valty, valrec,
+                    n->line);
+    return var_find(n->name);
+}
+
+/* Build an empty vector / map into the variable's slot. For a managed local this
+   runs on every execution of its DIM (so freeing the prior handle first, below,
+   reclaims a collection rebuilt in a loop). */
+static void
+construct_vector(int vi)
+{
+    int esz = lower_const32(vars[vi].elem_size);
+    var_store_ptr(&vars[vi], emit_call_retptr("__basic_vec_new", &esz, 1));
+}
+
+static void
+construct_map(int vi)
+{
+    int a[2];
+    a[0] = lower_const32(vars[vi].map_keykind);
+    a[1] = lower_const32(vars[vi].map_valsz);
+    var_store_ptr(&vars[vi], emit_call_retptr("__basic_map_new", a, 2));
+}
+
+/* ---- escape analysis for local collections (C1) ------------------------------
+
+   A local VECTOR or MAP is reclaimed automatically when the routine that owns it
+   returns, but only when the collection provably does not escape: its handle is
+   never returned, passed to a call (which could keep it), or aliased into another
+   name. Because the escape test also rejects every whole-variable assignment to
+   it, a managed collection's only handle source is its own DIM, which calls
+   vec_new / map_new and so always yields a genuinely fresh, solely-owned handle.
+
+   A managed local is declared up front (collect_managed, before the body) and its
+   slot is zeroed at routine entry. Its DIM then frees the slot's prior handle
+   before building the new one, so a collection rebuilt each loop iteration does
+   not leak, and every routine exit frees it. All three frees are null-guarded by
+   the runtime, so a DIM that has not run yet (slot still zero) is safe. The
+   up-front declaration carries a `pending` flag that hides it from name lookup
+   until its DIM is reached, so a use before the DIM is still a compile error
+   rather than a read of the zero handle. */
+
+/* n is a bare reference to the variable `name`. */
+static int
+node_is_varref(struct node *n, const char *name)
+{
+    return n && n->kind == N_VAR && n->name && strcmp(n->name, name) == 0;
+}
+
+/* Does node n itself (not its children) use `name` in a way that lets the
+   collection handle escape the routine, or reassign/hand-free it? A collection
+   handle leaves the routine's control only by being returned, passed to a
+   callee (by reference), or aliased by a whole assignment to another name; a
+   bare assignment to `name` is a reassignment and FREE name a hand-free. Reads
+   (element access, COUNT, HASKEY, APPEND, PRINT, FOR EACH) never capture the
+   handle and are not flagged. A collection cannot be an element, a map value, or
+   an APPEND value (those types are scalars, records, or record pointers), so
+   those positions never carry a collection handle and need no check. */
+static int
+escapes_here(struct node *n, const char *name)
+{
+    struct node *arg;
+
+    switch (n->kind) {
+    case N_RETURN:
+        return node_is_varref(n->a, name);          /* RETURN v */
+    case N_ASSIGN:
+        if (!n->b && n->name && strcmp(n->name, name) == 0)
+            return 1;                               /* v = ...  (reassignment) */
+        return node_is_varref(n->a, name);          /* x = v    (alias) */
+    case N_FREE:
+        return node_is_varref(n->a, name);          /* FREE v */
+    case N_CALL:
+        for (arg = n->a; arg; arg = arg->next)      /* foo(v) passes by reference */
+            if (node_is_varref(arg, name))
+                return 1;
+        return 0;
+    case N_CALLPTR:
+        for (arg = n->b; arg; arg = arg->next)
+            if (node_is_varref(arg, name))
+                return 1;
+        return 0;
+    case N_METHOD:
+        if (node_is_varref(n->a, name))             /* recv.m(...) receiver */
+            return 1;
+        for (arg = n->b; arg; arg = arg->next)
+            if (node_is_varref(arg, name))
+                return 1;
+        return 0;
+    }
+    return 0;
+}
+
+/* Does the subtree rooted at n (following the ->next sibling chain) use `name`
+   in an escaping or disqualifying way? */
+static int
+uses_escape(struct node *n, const char *name)
+{
+    for (; n; n = n->next) {
+        if (escapes_here(n, name))
+            return 1;
+        if (n->a && uses_escape(n->a, name))
+            return 1;
+        if (n->b && uses_escape(n->b, name))
+            return 1;
+        if (n->c && uses_escape(n->c, name))
+            return 1;
+        if (n->d && uses_escape(n->d, name))
+            return 1;
+    }
+    return 0;
+}
+
+/* How many DIM statements in the subtree name the variable `name` (recursing the
+   sibling chain and nested bodies). A managed collection must be DIMed exactly
+   once: two DIMs of one name are a duplicate-declaration error (or a type
+   conflict), which the plain path must still raise. A re-DIM in a loop is one
+   DIM node executed many times, so it counts as one. */
+static int
+dim_count(struct node *n, const char *name)
+{
+    int c = 0;
+
+    for (; n; n = n->next) {
+        if (n->kind == N_DIM && n->name && strcmp(n->name, name) == 0)
+            c++;
+        if (n->a) c += dim_count(n->a, name);
+        if (n->b) c += dim_count(n->b, name);
+        if (n->c) c += dim_count(n->c, name);
+        if (n->d) c += dim_count(n->d, name);
+    }
+    return c;
+}
+
+/* The managed local of this name, or -1. */
+static int
+find_managed(const char *name)
+{
+    for (int i = 0; i < nvars; i++)
+        if (vars[i].managed && strcmp(vars[i].name, name) == 0)
+            return i;
+    return -1;
+}
+
+/* Pre-pass over a routine body: declare every non-escaping local VECTOR/MAP up
+   front, zero its slot at entry, and mark it managed. Recurses so a collection
+   DIMed inside a loop or conditional is managed too. Runs after the parameters
+   are declared and before the body is lowered, so the entry-zero stores sit at
+   the top of the frame. */
+static void
+collect_managed(struct node *n, struct node *body)
+{
+    for (; n; n = n->next) {
+        if (n->kind == N_DIM &&
+            (n->op == TY_DECL_VECTOR || n->op == TY_DECL_MAP) &&
+            find_managed(n->name) < 0 && dim_count(body, n->name) == 1 &&
+            !uses_escape(body, n->name)) {
+            int vi = (n->op == TY_DECL_VECTOR) ? declare_vector(n)
+                                               : declare_map(n);
+            vars[vi].managed = 1;
+            vars[vi].pending = 1;       /* hidden until its DIM is reached */
+            var_store_ptr(&vars[vi], emit_null_ptr());
+        }
+        if (n->a) collect_managed(n->a, body);
+        if (n->b) collect_managed(n->b, body);
+        if (n->c) collect_managed(n->c, body);
+        if (n->d) collect_managed(n->d, body);
+    }
+}
+
+/* Free every managed local collection. Emitted at each routine exit; the slots
+   are zeroed at entry and the runtime frees are null-guarded, so freeing one
+   whose DIM has not run (or ran in a branch not taken) is a no-op. */
+static void
+emit_autofrees(void)
+{
+    for (int i = 0; i < nvars; i++) {
+        int h;
+        if (!vars[i].managed)
+            continue;
+        h = var_load_ptr(&vars[i]);
+        if (vars[i].is_map)
+            emit_call("__basic_map_free", &h, 1);
+        else if (vars[i].is_vector)
+            emit_call("__basic_vec_free", &h, 1);
+    }
+}
+
 static void
 lower_stmt(struct node *n)
 {
     switch (n->kind) {
     case N_DIM:
         if (n->op == TY_DECL_VECTOR) {          /* a growable vector */
-            int ety, erec = -1, esz, h, vi;
-            if (n->a)
-                die("line %d: a VECTOR has no fixed bound; drop the '(...)'",
-                    n->line);
-            if (n->velem == TY_DECL_RECORD) {
-                erec = rec_lookup(n->sval);
-                if (erec < 0)
-                    die("line %d: unknown record type '%s'", n->line, n->sval);
-                if (rec_tbl[erec].opaque && rec_tbl[erec].nfields == 0)
-                    die("line %d: VECTOR OF an opaque TYPE is not supported",
-                        n->line);
-                ety = TY_RECORD;
-            } else if (n->velem == TY_DECL_REF) {   /* VECTOR OF REF <record> */
-                erec = rec_lookup(n->sval);
-                if (erec < 0)
-                    die("line %d: unknown record type '%s'", n->line, n->sval);
-                ety = TY_HANDLE;                    /* element holds one pointer */
-            } else if (n->velem == TY_DECL_PROC) {  /* VECTOR OF PROC/FN pointer */
-                erec = ptype_from_node(n->ptype, n->line);  /* element signature */
-                ety = TY_PROC;
-            } else {
-                ety = decl_to_ty(n->velem);
+            int vi = find_managed(n->name);
+            if (vi < 0) {                       /* escaping: declare in place */
+                vi = declare_vector(n);
+            } else {                            /* managed: free the prior handle */
+                int old;
+                vars[vi].pending = 0;           /* now in scope from here on */
+                old = var_load_ptr(&vars[vi]);
+                emit_call("__basic_vec_free", &old, 1);
             }
-            var_declare_vector(n->name, ety, erec, n->line);
-            vi = var_find(n->name);
-            esz = lower_const32(vars[vi].elem_size);
-            h = emit_call_retptr("__basic_vec_new", &esz, 1);
-            var_store_ptr(&vars[vi], h);
+            construct_vector(vi);
         } else if (n->op == TY_DECL_MAP) {      /* a growable map */
-            int vi, h, a[2], valty, valrec = -1;
-            if (n->a)
-                die("line %d: a MAP has no fixed bound; drop the '(...)'",
-                    n->line);
-            if (n->mval == TY_DECL_REF) {       /* MAP OF K TO REF <record> */
-                valrec = rec_lookup(n->sval);
-                if (valrec < 0)
-                    die("line %d: unknown record type '%s'", n->line, n->sval);
-                valty = TY_HANDLE;
+            int vi = find_managed(n->name);
+            if (vi < 0) {
+                vi = declare_map(n);
             } else {
-                valty = decl_to_ty(n->mval);
+                int old;
+                vars[vi].pending = 0;           /* now in scope from here on */
+                old = var_load_ptr(&vars[vi]);
+                emit_call("__basic_map_free", &old, 1);
             }
-            var_declare_map(n->name, (n->mkey == TY_DECL_STRING) ? 1 : 0,
-                            valty, valrec, n->line);
-            vi = var_find(n->name);
-            a[0] = lower_const32(vars[vi].map_keykind);
-            a[1] = lower_const32(vars[vi].map_valsz);
-            h = emit_call_retptr("__basic_map_new", a, 2);
-            var_store_ptr(&vars[vi], h);
+            construct_map(vi);
         } else if (n->op == TY_DECL_RECORD) {   /* a record variable */
             int ri = rec_lookup(n->sval);
             if (ri < 0)
@@ -4632,6 +4849,9 @@ lower_stmt(struct node *n)
                 v = (struct val){ emit_null_ptr(), TY_HANDLE, cur_ret_rec };
             else
                 v = lower_expr(n->a);
+            /* The return value is in v.temp (held live across the frees); an
+               eligible collection never escapes, so it is never the value. */
+            emit_autofrees();
             if (cur_ret_ty == TY_STRING) {
                 if (v.ty != TY_STRING)
                     die("line %d: an FN of STRING must RETURN a STRING",
@@ -4679,6 +4899,7 @@ lower_stmt(struct node *n)
         } else {
             if (cur_ret_ty >= 0)
                 die("line %d: RETURN in an FN must carry a value", n->line);
+            emit_autofrees();
             emit(IR_RET);
         }
         break;
@@ -5046,7 +5267,13 @@ lower_user_func(struct node *def)
     ins->sym = arena_strdup(lower_arena, sym);
     ins->nargs = np;
 
+    collect_managed(def->b, def->b);
     lower_stmt_list(def->b);
+
+    /* Reclaim the eligible local collections on the fall-through path, then the
+       fallback return. A body that always returns makes this unreachable, like
+       the fallback itself. */
+    emit_autofrees();
 
     /* A fallback return keeps codegen valid when control reaches the end. An FN
        that can fall off its end without RETURN is a spec error not yet
