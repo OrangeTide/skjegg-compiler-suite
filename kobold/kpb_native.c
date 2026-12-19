@@ -14,6 +14,14 @@
 #include "kp_aot.h"
 #endif
 
+#if defined(CC_WASM)
+/* The WASM back end emits WAT text by default, a relocatable object for a .o
+   output, and a complete module for a .wasm output; the driver picks the format
+   from the output path the way the C and Pascal WASM drivers do (declared in
+   ir/ir.h, pulled in here without the rest of the IR header). */
+void wasm_set_output_format(const char *outpath);
+#endif
+
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -76,6 +84,9 @@ kpb_emit_native(const void *outpath, int emit_kpm)
                         "freestanding compiler; use --emit-kpm\n");
         rc = 1;
 #else
+#if defined(CC_WASM)
+        wasm_set_output_format(path[0] ? path : NULL);
+#endif
         rc = kp_aot_emit(m, out);
 #endif
     }
@@ -152,6 +163,9 @@ kpb_emit_from_kpm(const void *inpath, const void *outpath)
     } else {
         out = stdout;
     }
+#if defined(CC_WASM)
+    wasm_set_output_format(opath[0] ? opath : NULL);
+#endif
     rc = kp_aot_emit(&m, out);
     if (out != stdout)
         fclose(out);

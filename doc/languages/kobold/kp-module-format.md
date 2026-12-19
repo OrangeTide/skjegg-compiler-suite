@@ -81,18 +81,20 @@ framework](#module-kinds-and-the-section-framework).
 
 - `.kpm <version>` is required and must be the first non-comment line. Version `1`
   is this document. A backend rejects a version it does not implement.
-- `.target <class>` is the module's pointer-width class, and it is authoritative,
-  not a hint: `ilp32` for the 32-bit targets (rv32, ColdFire, MIPS) and `lp64` for
-  the 64-bit ones (x86-64, arm64). A KPM1 module is **not** architecture-agnostic.
-  Its opcodes bake in the guest pointer width (the `*64` family and the `ptr`
-  global flag below are chosen by width), so a module and the backend that loads
-  it must agree. The reader rejects a module of the other class with a clear
-  pointer-width-mismatch error rather than silently truncating a 64-bit handle to
-  32 bits. A legacy value (`agnostic`) or a bare arch name is left unchecked, so an
-  older module or a hand-written reader fixture still loads. The integer core,
-  control flow, and the rest of the IR are width-independent; only the pointer and
-  `int64` opcodes differ, which is why one front end emits both widths from one
-  source (gcc `-m32`/`-m64` style).
+- `.target <arch>` names the module's architecture, and it is authoritative, not
+  a hint: `rv32`, `cf`, `mips`, `x86-64`, or `arm64`. A KPM1 module is **not**
+  architecture-agnostic. It carries native code and type layouts for exactly one
+  ISA, and its opcodes bake in that target's guest pointer width (the `*64` family
+  and the `ptr` global flag below are chosen by width), so a module and the
+  backend that loads it must agree. The reader treats an arch tag as the checked
+  form and rejects a module built for another architecture with a clear target
+  mismatch error, rather than silently reading it at the wrong model or truncating
+  a 64-bit handle to 32 bits. The legacy width tags `ilp32`/`lp64` (and the old
+  `agnostic` hint) are kept only as a looser width-only fallback for an older
+  module or a hand-written reader fixture. The integer core, control flow, and the
+  rest of the IR are width-independent; only the pointer and `int64` opcodes
+  differ, which is why one front end per target emits from the one source
+  (gcc `-m32`/`-m64` style, but baked per tool rather than switched at run time).
 - `.file "<path>"` is an optional debug hint, written when the front end is run
   with `-g`. It names the source file for the module's address-to-line table (the
   `LOC` opcode below), so a trap can report where it came from. Absent, traps carry

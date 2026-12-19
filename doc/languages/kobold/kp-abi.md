@@ -1,7 +1,8 @@
 # Kobold Pascal Host ABI
 
-This document specifies the binary contract between JIT-compiled Kobold code and the
-C host: how values are represented, how the guest calls the host, how handles live
+This document specifies the binary contract between native Kobold code (whether
+JIT-compiled in process or ahead-of-time compiled) and the C host: how values are
+represented, how the guest calls the host, how handles live
 and die, and how a host loads and runs a program. It is the companion to
 `kp-module-format.md` (the serialized IR) and `kobold.md` (the architecture).
 
@@ -131,8 +132,8 @@ Every Kobold value has a fixed machine width. There are no runtime type tags.
 | `integer`, `boolean`, `char`, enum, subrange | 32-bit (`i32`)              |
 | `longint`                                | 64-bit (`i64`)                  |
 | `real`                                   | 64-bit IEEE 754 (`f64`)         |
-| handle (any interface type, `string`)    | 32-bit id (`u32`), `0` = `nil`  |
-| `process`                                | 32-bit id (`u32`)               |
+| handle (any interface type, `string`)    | pointer-width id (`u32`/`u64`), `0` = `nil` |
+| `process`                                | pointer-width id (`u32`/`u64`)  |
 | small `set` (≤ 64 elements)              | a 64-bit word (`i64`)           |
 | large `set`, `array`, `record`           | address of the value (by ref)   |
 
@@ -143,15 +144,17 @@ is deferred until the language needs it.
 A handle and a pointer follow the target's data model: 32-bit on RV32 and ColdFire
 (ILP32), 64-bit on x86-64 and AArch64 (LP64). On the 64-bit targets a handle or address
 is a full 64-bit value and the JIT and AOT runtimes use the whole address space. A
-module records its width class on the `.target` line (`ilp32`/`lp64`), and the backend
-rejects a module whose width does not match.
+module records its architecture on the `.target` line
+(`rv32`/`cf`/`mips`/`x86-64`/`arm64`), and the backend rejects a module built for
+another architecture. The legacy width tags `ilp32`/`lp64` remain only as a looser
+fallback for an older module or a reader fixture.
 
 ## The value-stack FFI
 
 Each VM has a **value stack**: an array of raw 64-bit cells with a top pointer.
 Because Kobold is statically typed, cells carry **no tags**; the guest and host agree
 on each argument's type from the routine's declared signature. Handles and strings ride
-the stack as their `u32` ids.
+the stack as their pointer-width ids.
 
 A host function or method has one uniform signature:
 
@@ -168,13 +171,13 @@ int argc  = kp_argc(vm);
 int32_t  kp_to_i32(kp_vm *vm, int i);
 int64_t  kp_to_i64(kp_vm *vm, int i);
 double   kp_to_f64(kp_vm *vm, int i);
-uint32_t kp_to_handle(kp_vm *vm, int i);   /* a handle or string id */
+kp_gptr  kp_to_handle(kp_vm *vm, int i);   /* a handle or string id */
 void    *kp_to_obj(kp_vm *vm, int i);      /* id -> registered object, or NULL */
 
 void kp_push_i32(kp_vm *vm, int32_t v);
 void kp_push_i64(kp_vm *vm, int64_t v);
 void kp_push_f64(kp_vm *vm, double v);
-void kp_push_handle(kp_vm *vm, uint32_t id);
+void kp_push_handle(kp_vm *vm, kp_gptr id);
 ```
 
 Example. For `procedure printInt(n: integer); external;` and a method
@@ -209,10 +212,10 @@ guest memory. The same accessors read or write any dynamic `array of T` the host
 string or coroutine id is rejected.
 
 ```c
-int32_t kp_buf_len(kp_vm *vm, uint32_t buf);   /* element count, -1 if not an array/buffer */
-int  kp_buf_read (kp_vm *vm, uint32_t buf, int32_t off, int32_t n, void *dst);
-int  kp_buf_write(kp_vm *vm, uint32_t buf, int32_t off, int32_t n, const void *src);
-void *kp_buf_map (kp_vm *vm, uint32_t buf, int32_t off, int32_t n);   /* zero-copy, or NULL */
+int32_t kp_buf_len(kp_vm *vm, kp_gptr buf);   /* element count, -1 if not an array/buffer */
+int  kp_buf_read (kp_vm *vm, kp_gptr buf, int32_t off, int32_t n, void *dst);
+int  kp_buf_write(kp_vm *vm, kp_gptr buf, int32_t off, int32_t n, const void *src);
+void *kp_buf_map (kp_vm *vm, kp_gptr buf, int32_t off, int32_t n);   /* zero-copy, or NULL */
 ```
 
 `kp_buf_read` copies `n` elements `[off, off+n)` out to `dst`; `kp_buf_write` copies `n`
@@ -223,7 +226,7 @@ hands the region straight to a real system call.
 
 ```c
 int blit(kp_vm *vm) {                  /* procedure blit(px: buffer of integer); external */
-    uint32_t px = kp_to_handle(vm, 0);
+    kp_gptr  px = kp_to_handle(vm, 0);
     int32_t  n  = kp_buf_len(vm, px);
     uint32_t *pixels = kp_buf_map(vm, px, 0, n);   /* the whole surface, zero-copy */
     if (pixels) surface_upload(pixels, (size_t)n);
@@ -233,7 +236,9 @@ int blit(kp_vm *vm) {                  /* procedure blit(px: buffer of integer);
 
 ## Handles
 
-A handle is a **32-bit unsigned id**. The VM keeps an **id → `void *` object table**;
+A handle is a **pointer-width unsigned id** (`kp_gptr`): 32 bits on the ILP32 targets
+(RV32, ColdFire, MIPS), 64 bits on the LP64 targets (x86-64, arm64). The VM keeps an
+**id → `void *` object table**;
 `0` is `nil`. Inside the VM a handle is only ever an id; the host registers the
 `void *` an id stands for and resolves ids back to objects across the FFI. The guest
 never holds or dereferences a host pointer.
@@ -243,7 +248,7 @@ mapping and a reference count per id; a handle's table entry is just the object,
 no per-handle vtable.
 
 Not every id names a host object, though. `string` and `process` are also
-handle types (32-bit ids in the same table), and the VM owns those. So each table
+handle types (ids in the same table), and the VM owns those. So each table
 entry carries a small **kind** that says who reclaims it when its count reaches zero:
 
 | Kind         | What the id names        | Reclaimed by                        |
@@ -256,12 +261,14 @@ The kind is set when the id is created and is not visible in the language; it ex
 so `kp_release` routes to the right reclaimer (see [Handle lifetime](#handle-lifetime)).
 
 ```c
-uint32_t kp_handle_new(kp_vm *vm, void *obj);   /* KP_H_HOST, default finalizer, refcount 1 */
-void    *kp_obj(kp_vm *vm, uint32_t id);         /* id -> obj, or NULL for nil (non-host id -> NULL) */
+kp_gptr kp_handle_new(kp_vm *vm, void *obj);              /* KP_H_HOST, default finalizer, refcount 1 */
+kp_gptr kp_handle_new_typed(kp_vm *vm, void *obj, kp_gptr type);  /* bound to a registered type */
+void   *kp_obj(kp_vm *vm, kp_gptr id);                    /* id -> obj, or NULL for nil (non-host id -> NULL) */
 ```
 
-`kp_handle_new` tags the entry `KP_H_HOST` and binds it to the finalizer of the type
-the object was registered under, falling back to the VM's default finalizer. The
+`kp_handle_new` tags the entry `KP_H_HOST` and binds it to the VM's default
+finalizer; `kp_handle_new_typed` binds it instead to the finalizer of the given
+registered type (the id `kp_register_type` returned). The
 string and coroutine runtimes create their own ids with the matching kind; a host
 never asks for those kinds directly.
 
@@ -316,8 +323,8 @@ Handles are reference-counted, with the front end emitting the calls and the run
 holding the count:
 
 ```c
-void kp_retain(kp_vm *vm, uint32_t id);
-void kp_release(kp_vm *vm, uint32_t id);   /* at 0: reclaims by the entry's kind */
+void kp_retain(kp_vm *vm, kp_gptr id);
+void kp_release(kp_vm *vm, kp_gptr id);   /* at 0: reclaims by the entry's kind */
 void kp_set_finalize(kp_vm *vm, void (*finalize)(void *obj));  /* default for host ids */
 ```
 
@@ -359,9 +366,9 @@ concatenate for `+`, and take a length. It is not a full string library; richer
 operations are a host or library concern.
 
 ```c
-uint32_t kp_str_new(kp_vm *vm, const char *bytes, int len);  /* from a literal (u32 id) */
-uint32_t kp_str_concat(kp_vm *vm, uint32_t a, uint32_t b);
-int32_t  kp_str_len(kp_vm *vm, uint32_t s);
+kp_gptr kp_str_new(kp_vm *vm, const char *bytes, int len);  /* from a literal */
+kp_gptr kp_str_concat(kp_vm *vm, kp_gptr a, kp_gptr b);
+int32_t kp_str_len(kp_vm *vm, kp_gptr s);
 ```
 
 A string is stored as a length+bytes descriptor (UTF-8, byte length). These
@@ -372,7 +379,7 @@ overloaded call to the host's registered output routine.
 
 ## Coroutines
 
-A `process` is a **32-bit id** (kind `KP_H_CONT`) naming a **stackful
+A `process` is a **pointer-width id** (kind `KP_H_CONT`) naming a **stackful
 coroutine**: a runtime object with its own heap-allocated private stack, reference
 counted like a handle. Suspend and resume are a **context switch** between the
 caller's stack and the coroutine's private stack, not a copy of the native stack.
@@ -385,10 +392,10 @@ context-switch routine. The surface operators `start`/`yield`/`bind`/resume
 generic `kp_release`; there are no coroutine-specific IR opcodes:
 
 ```c
-uint32_t kp_co_new(kp_vm *vm, void *entry, const void *args, int nargs);
+kp_gptr kp_co_new(kp_vm *vm, void *entry, const void *args, int nargs);
                                        /* spawn; returns a coroutine id (refcount 1) */
-uint32_t kp_co_self(kp_vm *vm);        /* the running coroutine's id (borrowed) */
-int64_t  kp_co_resume(kp_vm *vm, uint32_t co, int64_t value);  /* run to next yield */
+kp_gptr kp_co_self(kp_vm *vm);        /* the running coroutine's id (borrowed) */
+int64_t kp_co_resume(kp_vm *vm, kp_gptr co, int64_t value);  /* run to next yield */
 int64_t  kp_co_yield(kp_vm *vm, int64_t value);   /* suspend the current coroutine */
 int      kp_co_cancelling(kp_vm *vm);             /* nonzero while unwinding on drop */
 void     kp_co_drop(kp_vm *vm, void *obj);        /* KP_H_CONT reclaimer, see below */
@@ -643,27 +650,30 @@ int        kp_call(kp_module *m, const char *export_name);
 
 /* registration */
 void kp_register_func(kp_vm *vm, const char *name, kp_hostfn fn);
-void kp_register_type(kp_vm *vm, const char *name,
+kp_gptr kp_register_type(kp_vm *vm, const char *name,
                       const kp_hostfn *methods, int nmethods,
-                      void (*finalize)(void *obj));   /* NULL -> VM default */
+                      void (*finalize)(void *obj));   /* NULL -> VM default; returns a type id */
 void kp_set_finalize(kp_vm *vm, void (*finalize)(void *obj));  /* host-id default */
 void kp_set_trap(kp_vm *vm, void (*trap)(int, int, const char *, const char *));
 
 /* handles */
-uint32_t kp_handle_new(kp_vm *vm, void *obj);
-void    *kp_obj(kp_vm *vm, uint32_t id);
+kp_gptr kp_handle_new(kp_vm *vm, void *obj);
+kp_gptr kp_handle_new_typed(kp_vm *vm, void *obj, kp_gptr type);
+void    *kp_obj(kp_vm *vm, kp_gptr id);
 
 /* value stack (host functions and methods) */
 int      kp_argc(kp_vm *vm);
 int32_t  kp_to_i32(kp_vm *vm, int i);
 int64_t  kp_to_i64(kp_vm *vm, int i);
 double   kp_to_f64(kp_vm *vm, int i);
-uint32_t kp_to_handle(kp_vm *vm, int i);
+kp_gptr  kp_to_handle(kp_vm *vm, int i);
 void    *kp_to_obj(kp_vm *vm, int i);
+int64_t  kp_take_i64(kp_vm *vm);
+double   kp_take_f64(kp_vm *vm);
 void     kp_push_i32(kp_vm *vm, int32_t v);
 void     kp_push_i64(kp_vm *vm, int64_t v);
 void     kp_push_f64(kp_vm *vm, double v);
-void     kp_push_handle(kp_vm *vm, uint32_t id);
+void     kp_push_handle(kp_vm *vm, kp_gptr id);
 ```
 
 Compiler-emitted runtime helpers (`kp_retain`, `kp_release`, `kp_str_*`, and the

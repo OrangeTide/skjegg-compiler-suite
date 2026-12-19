@@ -85,10 +85,73 @@ remap_sym(const char *s)
     return NULL;
 }
 
+/* Is `sym` an imported function or helper the module declares `-> void`?  The KPM
+   text records a call target's signature on its `.import` line, not on the CALL
+   instruction, so a direct call to a void import carries no void-ness of its own.
+   The WASM backend needs it: a call it believes returns a value, linked against a
+   void runtime definition across the object boundary, leaves an empty-stack drop
+   and fails validation.  kp_aot_emit reconstructs the flag here from the import
+   table.  The native backends ignore call_void, so this is correct everywhere; a
+   call to a defined void function needs no flag, since the WASM backend reads that
+   function's own computed result type at the call site. */
+static int
+import_is_void(const struct kpm_module *m, const char *sym)
+{
+    int i;
+
+    if (!sym)
+        return 0;
+    for (i = 0; i < m->nimports; i++) {
+        const struct kp_import *imp = &m->imports[i];
+        if ((imp->kind == KP_IMPORT_FUNC || imp->kind == KP_IMPORT_HELPER)
+            && imp->name && strcmp(imp->name, sym) == 0)
+            return imp->ret_cls && strcmp(imp->ret_cls, "void") == 0;
+    }
+    return 0;
+}
+
+#if defined(CC_WASM)
+/* Coroutines (start / bind / yield) are out of the WASM v1: a context switch
+   needs the WasmFX stack-switching proposal (the planned follow-on), which the
+   runtime does not yet carry.  A coroutine lowers to a kp_co_* call, so refuse
+   the module with a clear message when one appears, rather than letting the link
+   fail later on an undefined kp_co_new_g.  Mirrors how a native-backed unit is
+   refused under the JIT.  Returns 1 if a coroutine op was found. */
+static int
+wasm_uses_coroutine(struct kpm_module *m)
+{
+    static const char *const co[] = {
+        "kp_co_new", "kp_co_resume", "kp_co_yield", "kp_co_self", "kp_co_cancelling",
+    };
+    struct ir_func *fn;
+
+    for (fn = m->prog.funcs; fn; fn = fn->next) {
+        struct ir_insn *in;
+        for (in = fn->head; in; in = in->next) {
+            size_t i;
+            if (!in->sym)
+                continue;
+            for (i = 0; i < sizeof co / sizeof co[0]; i++)
+                if (strcmp(in->sym, co[i]) == 0)
+                    return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 int
 kp_aot_emit(struct kpm_module *m, FILE *out)
 {
     struct ir_func *fn;
+
+#if defined(CC_WASM)
+    if (wasm_uses_coroutine(m)) {
+        fprintf(stderr, "skj-kpc-wasm: coroutines (start/bind/yield) are not "
+                        "supported on the WASM target yet\n");
+        return 1;
+    }
+#endif
 
     /* Rename the program's entry so the C start file keeps the process `main`.
        A module without an explicit `.entry` runs its `main`, the same fallback the
@@ -122,15 +185,21 @@ kp_aot_emit(struct kpm_module *m, FILE *out)
         }
     }
 
-    /* Apply the guest-name -> runtime-symbol remapping to every call target. */
+    /* Mark a direct call to a void import (before any remap, since the import
+       table keys on the guest-emitted name), then apply the guest-name ->
+       runtime-symbol remapping to every call target. */
     for (fn = m->prog.funcs; fn; fn = fn->next) {
         struct ir_insn *in;
-        for (in = fn->head; in; in = in->next)
+        for (in = fn->head; in; in = in->next) {
+            if ((in->op == IR_CALL || in->op == IR_CALLI)
+                && import_is_void(m, in->sym))
+                in->call_void = 1;
             if (in->sym) {
                 const char *to = remap_sym(in->sym);
                 if (to)
                     in->sym = (char *)to;
             }
+        }
     }
 
     for (fn = m->prog.funcs; fn; fn = fn->next)

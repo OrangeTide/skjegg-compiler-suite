@@ -1,0 +1,10 @@
+program fact;
+var i, f: Integer;
+begin
+  f := 1;
+  for i := 1 to 6 do
+  begin
+    f := f * i;
+    WriteLn(i, '! = ', f);
+  end;
+end.

@@ -35,7 +35,8 @@ kpm_is_arch_tag(const char *t)
 {
     return strcmp(t, "rv32") == 0 || strcmp(t, "cf") == 0
         || strcmp(t, "x86-64") == 0 || strcmp(t, "arm64") == 0
-        || strcmp(t, "mips") == 0 || strcmp(t, "x86-32") == 0;
+        || strcmp(t, "mips") == 0 || strcmp(t, "x86-32") == 0
+        || strcmp(t, "wasm") == 0;
 }
 
 /****************************************************************

@@ -46,18 +46,20 @@ seed. There is no `prebuild/` artifact.
 One front end per target, the C-compiler model: `skj-pc` compiles `kpcom.pas`
 with that target baked in (a `KP_TARGET_*` define) into a host binary that emits
 modules for exactly that target. The host front ends are `skj-kpc` (x86-64),
-`skj-kpc-rv` (rv32), and `skj-kpc-cf` (ColdFire). Each then emits its own source
-as that target's KPM1 **seed** at build time:
+`skj-kpc-arm64` (arm64), `skj-kpc-rv` (rv32), `skj-kpc-cf` (ColdFire), and
+`skj-kpc-mips` (MIPS). Each then emits its own source as that target's KPM1
+**seed** at build time:
 
 - `build/kpcom-rv.kpm` (from `skj-kpc-rv`): feeds the RV32 JIT (`bin2c` embeds
   it) and the RV32 self-host ELF.
 - `build/kpcom-cf.kpm` (from `skj-kpc-cf`): feeds the ColdFire self-host ELF.
-- `build/kpcom-lp64.kpm` (from `skj-kpc`): feeds the x86-64 JIT.
+- `build/kpcom-x86-64.kpm` (from `skj-kpc`): feeds the x86-64 JIT.
+- `build/kpcom-arm64.kpm` (from `skj-kpc-arm64`): feeds the arm64 JIT.
 
 A seed is bound to its target (its `.target` header names the architecture:
-`rv32`, `cf`, `x86-64`), so the KPM1 reader rejects a seed built for another
-target rather than reading it at the wrong model. Pointer width is a consequence
-of the target, not a separate axis.
+`rv32`, `cf`, `x86-64`, `arm64`, or `mips`), so the KPM1 reader rejects a seed
+built for another target rather than reading it at the wrong model. Pointer
+width is a consequence of the target, not a separate axis.
 
 The front-end source lives in `kobold/`, beside the runtime and reader:
 

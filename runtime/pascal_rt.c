@@ -1894,7 +1894,11 @@ __pascal_val_real(const void *s, double *result, int *code)
 }
 #endif
 
-#ifndef PAS_HOST
+/* The freestanding mem/str routines below are for a Pascal WASM program linked
+   with pascal_rt alone (check-pc-wasm), where there is no libc.  A build that also
+   links the WASM libc (skj-kpc.wasm, whose C glue pulls the libc) defines
+   PAS_LIBC_MEM to drop them and take the libc's, so the two do not clash. */
+#if !defined(PAS_HOST) && !defined(PAS_LIBC_MEM)
 void *
 memset(void *s, int c, unsigned int n)
 {

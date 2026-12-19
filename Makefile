@@ -577,6 +577,25 @@ check-pc-wasm: build/skj-pc-wasm build/skj-cc-wasm build/skj-ld-wasm | build
 	 OUTDIR="$(CURDIR)/build/pascal-wasm" EXCLUDE="$(PC_WASM_EXCLUDE)" \
 	 sh tests/run-pascal-wasm-tests.sh
 
+## check-kp-wasm: the Kobold corpus on the WASM target, the stdout-and-exit WASM
+## sibling of the native Kobold lanes.  skj-kpc-wasm (the Kobold front end composed
+## Plan 9 style with the shared WASM back end) emits a relocatable object,
+## skj-ld-wasm ties it to the Kobold runtime (kp_start.o, which carries main, plus
+## rt/kp.a: strings, arrays, maps, ARC, the guest heap over the WASI seam, and the
+## WASM libc), and wasmtime runs it.  Covers the core language the browser
+## playground exercises: console I/O, integers, Int64, strings, records, maps, and
+## dynamic arrays.  Coroutines (start/bind/yield) and the libm transcendentals are
+## out of the WASM v1, so the corpus here avoids them.  Skips cleanly when wasmtime
+## is absent.
+KP_WASM_EXCLUDE :=
+PHONY += check-kp-wasm
+check-kp-wasm: build/skj-kpc-wasm build/skj-ld-wasm build/wasm-selfhost/rt/kp.a \
+    build/wasm-selfhost/rt/kp_start.o | build
+	@KPCBIN="$(CURDIR)/build/skj-kpc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 RT="$(CURDIR)/build/wasm-selfhost/rt/kp_start.o $(CURDIR)/build/wasm-selfhost/rt/kp.a" \
+	 WASMTIME="$(WASMTIME)" OUTDIR="$(CURDIR)/build/kp-wasm" EXCLUDE="$(KP_WASM_EXCLUDE)" \
+	 sh tests/run-kp-wasm-tests.sh
+
 ## check-sc-wasm: the TinScheme corpus on WASM.  Each tests/scm_*.scm is compiled
 ## by skj-sc-wasm to a complete module (the WASM backend synthesizes the WASI
 ## runtime, so there is no separate link step).  The lane invokes the exported
@@ -618,7 +637,8 @@ check-selfhost-wasm: build/wasm-selfhost/skj-sc.wasm build/skj-sc-wasm | build
 PLAYGROUND_RT := build/wasm-selfhost/rt/pascal_rt.o build/wasm-selfhost/rt/wasi_file.o \
     build/wasm-selfhost/rt/basic_rt.o \
     build/wasm-selfhost/rt/arena_wasm.o build/wasm-selfhost/rt/str.o \
-    build/wasm-selfhost/rt/list.o build/wasm-selfhost/rt/host_stub.o
+    build/wasm-selfhost/rt/list.o build/wasm-selfhost/rt/host_stub.o \
+    build/wasm-selfhost/rt/kp_start.o
 
 ## The C guest's runtime objects (the full WASM libc, built with -DSKJ_LIBC_FLOAT
 ## by the rt/c/ rules far below).  Derived from WASM_LIBC_SRCS so it tracks that
@@ -683,8 +703,9 @@ check-wasm-ld-archive: build/skj-cc-wasm build/skj-ld-wasm build/skj-ar $(CC_PLA
 PHONY += check-playground-selfhost
 check-playground-selfhost: build/wasm-selfhost/skj-sc.wasm build/wasm-selfhost/skj-bc.wasm \
     build/wasm-selfhost/skj-pc.wasm build/wasm-selfhost/skj-mooc.wasm \
-    build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-ld.wasm \
-    $(PLAYGROUND_RT) build/wasm-selfhost/rt/c.a | build
+    build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-kpc.wasm \
+    build/wasm-selfhost/skj-ld.wasm \
+    $(PLAYGROUND_RT) build/wasm-selfhost/rt/c.a build/wasm-selfhost/rt/kp.a | build
 	@SELFHOST_DIR="$(CURDIR)/build/wasm-selfhost" WASMTIME="$(WASMTIME)" \
 	 OUTDIR="$(CURDIR)/build/playground-selfhost" \
 	 sh tests/run-playground-selfhost.sh
@@ -828,9 +849,11 @@ check-canvas-basic: build/skj-bc-wasm build/skj-cc-wasm build/skj-ld-wasm \
 ## cannot fetch the modules or spawn the workers).
 PLAYGROUND_WASMS := build/wasm-selfhost/skj-sc.wasm build/wasm-selfhost/skj-bc.wasm \
     build/wasm-selfhost/skj-pc.wasm build/wasm-selfhost/skj-mooc.wasm \
-    build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-ld.wasm
+    build/wasm-selfhost/skj-cc.wasm build/wasm-selfhost/skj-kpc.wasm \
+    build/wasm-selfhost/skj-ld.wasm
 PHONY += playground
 playground: $(PLAYGROUND_WASMS) $(PLAYGROUND_RT) $(CC_PLAYGROUND_RT) \
+    build/wasm-selfhost/rt/kp.a \
     build/wasm-selfhost/canvas.a build/wasm-selfhost/basic-canvas.a build/skj-ar
 	@mkdir -p build/playground/rt build/playground/bundle
 	cp pages/playground/*.html pages/playground/*.js build/playground/
@@ -845,10 +868,16 @@ playground: $(PLAYGROUND_WASMS) $(PLAYGROUND_RT) $(CC_PLAYGROUND_RT) \
 	gzip -9 -c build/wasm-selfhost/basic-canvas.a > build/playground/rt/basic-canvas.a.gz
 	# The C runtime (the full WASM libc) ships as one gzipped ar archive the link
 	# worker unpacks in the browser: one fetch, compressed, instead of ~25 loose
-	# objects.  skj-ld.wasm does not read archives, so the worker splits it.
+	# objects.  skj-ld.wasm reads archives and pulls only the members a program
+	# references, so the worker hands it the whole archive.
 	./build/skj-ar rcs build/playground/rt/c.a $(CC_PLAYGROUND_RT)
 	gzip -9 -c build/playground/rt/c.a > build/playground/rt/c.a.gz
 	rm -f build/playground/rt/c.a
+	# The Kobold runtime (object runtimes + ARC + the gheap-over-sbrk bottom + the
+	# WASM libc str_fmt reaches), likewise one gzipped ar archive the linker pulls
+	# from; the force-linked start object (kp_start.o, carrying main) is staged
+	# loose beside it by the PLAYGROUND_RT copy above.
+	gzip -9 -c build/wasm-selfhost/rt/kp.a > build/playground/rt/kp.a.gz
 	# The C language bundle: the libc headers, seeded into the compiler worker's
 	# memfs so #include <stdio.h> resolves (the browser counterpart of -Iinclude).
 	$(NODE) pages/playground/gen-bundle.js build/playground/bundle/c.json include include
@@ -1154,6 +1183,27 @@ build/skj-kpc-mips: $(HOST_PC) tests/pascal_kpcom_host.c build/pascal_rt_host.o 
 	    build/kpcom-mips-fe.o tests/pascal_kpcom_host.c build/pascal_rt_host.o \
 	    kobold/kpbuild.c kobold/kpb_fe.c kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c kobold/kpm_write.c \
 	    $(IR_SRC) $(BE_MIPS) -lm -o $@
+
+## skj-kpc-wasm: the single-step Kobold cross compiler for the WebAssembly target.
+## Composed exactly like the other per-target host front ends (Plan 9 style): a
+## host-native binary in which HOST_PC compiles kpcom.pas with KP_TARGET_WASM baked
+## in (so the module stamps `.target wasm`, ILP32, PtrBytes=4) and the shared WASM
+## back end ($(BE_WASM) = backend/wasm_emit.c + wasm/enc.c) is linked in place of an
+## ELF backend.  A `.kp` program lowers through the same kp_aot_emit -> target_emit
+## path; the output format follows the -o extension (.o relocatable object for the
+## link step, .wasm module, or WAT text), the way the C and Pascal WASM drivers
+## choose it.  There is no Kobold-specific code generator: the front end, the IR,
+## and the WASM back end are the existing shared pieces.
+build/skj-kpc-wasm: $(HOST_PC) tests/pascal_kpcom_host.c build/pascal_rt_host.o $(KPCOM_SRCS) \
+                    kobold/kpbuild.c kobold/kpb_fe.c kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c \
+                    kobold/kpm_write.c $(IR_SRC) $(BE_WASM) \
+                    kobold/kpbuild.h kobold/kpm.h kobold/kp_aot.h $(HOST_ASM_DEP) | build
+	$(HOST_PC) -d KOBOLD -d KP_TARGET_WASM -d KP_ONESTEP -o build/kpcom-wasm-fe.s $(KPCOM_SRC_PAS)
+	$(call host_assemble,build/kpcom-wasm-fe.s,build/kpcom-wasm-fe.o)
+	$(CC) $(CFLAGS) $(HOST_NO_PIE) -DCC_WASM -DSKJ_KPM_ARCH='"wasm"' -Iir -Ibackend -Iwasm -Ikobold \
+	    build/kpcom-wasm-fe.o tests/pascal_kpcom_host.c build/pascal_rt_host.o \
+	    kobold/kpbuild.c kobold/kpb_fe.c kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c kobold/kpm_write.c \
+	    $(IR_SRC) $(BE_WASM) -lm -o $@
 
 ## skj-kp-jit-san: build/skj-kp-jit with the guest-heap write-after-free instrument
 ## (GH_POISON, kobold/rt_host.c) plus ASan/UBSan, at -O1 -g so a report carries a usable
@@ -5918,6 +5968,44 @@ $(eval $(call SELFHOST_WASM_RULE,pc,$(selfhost_pc_srcs),-Ipascal))
 $(eval $(call SELFHOST_WASM_RULE,mooc,$(selfhost_mooc_srcs),-Imoo))
 $(eval $(call SELFHOST_WASM_RULE,ld,$(selfhost_ld_srcs),-Iwasm))
 
+## skj-kpc.wasm: the Kobold compiler itself, running in the browser.  Unlike the
+## other self-host tools (whose front ends are C), kpcom is Pascal source, so its
+## front-end object is compiled by skj-pc-wasm (with the Kobold/WASM target
+## baked in), while the C glue (the host driver, the module builder kpb_*, the AOT
+## emit pipeline kp_aot.c over the WASM back end, and the KPM reader/writer), the
+## shared IR, the WASM back end, and the WASM libc are compiled by skj-cc-wasm;
+## skj-ld-wasm links them.  This is two independent WASMs: the tool runs in WASM
+## and emits WASM.  The Pascal front end needs the Pascal WASM runtime, so
+## pascal_rt.o is force-linked and the libc is pulled from an archive, which keeps
+## pascal_rt's own freestanding mem routines from clashing with the libc's.
+## kp_aot.c is built -DCC_WASM so the tool targets wasm (the -o extension picks the
+## output format, and a coroutine is refused with a clear message).
+selfhost_kpc_csrcs := tests/pascal_kpcom_host.c kobold/kpbuild.c kobold/kpb_fe.c \
+    kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c kobold/kpm_write.c \
+    $(IR_SRC) $(BE_WASM)
+## The Pascal WASM runtime for the kpc tool: like rt/pascal_rt.o but with
+## PAS_LIBC_MEM, so it drops its own mem/str routines and takes the libc's (which
+## the C glue links), leaving no duplicate memcpy/memset/strlen at link.
+build/wasm-selfhost/rt/pascal_rt_kpc.o: runtime/pascal_rt.c build/skj-cc-wasm | build
+	@mkdir -p build/wasm-selfhost/rt
+	./build/skj-cc-wasm -DPAS_LIBC_MEM -c -o $@ $<
+build/wasm-selfhost/skj-kpc.wasm: build/skj-pc-wasm build/skj-cc-wasm build/skj-ld-wasm \
+    build/skj-ar $(KPCOM_SRCS) $(selfhost_kpc_csrcs) $(KP_HDRS) \
+    build/wasm-selfhost/rt/pascal_rt_kpc.o $(KP_WASM_LIBC_OBJS) build/version.h | build
+	@mkdir -p build/wasm-selfhost/obj-kpc
+	@rm -f build/wasm-selfhost/obj-kpc/*.o
+	./build/skj-pc-wasm -d KOBOLD -d KP_TARGET_WASM -d KP_ONESTEP \
+	    -o build/wasm-selfhost/obj-kpc/kpcom-fe.o $(KPCOM_SRC_PAS)
+	@for s in $(selfhost_kpc_csrcs); do \
+	    o=build/wasm-selfhost/obj-kpc/$$(echo $$s | tr / _ | sed 's/\.c$$/.o/'); \
+	    echo "  KPCWASM $$s"; \
+	    ./build/skj-cc-wasm $(selfhost_cflags) -Ikobold -Itests -c -o $$o $$s || exit 1; \
+	done
+	@rm -f build/wasm-selfhost/rt/kpc-libc.a
+	./build/skj-ar rcs build/wasm-selfhost/rt/kpc-libc.a $(KP_WASM_LIBC_OBJS)
+	./build/skj-ld-wasm -o $@ build/wasm-selfhost/obj-kpc/*.o \
+	    build/wasm-selfhost/rt/pascal_rt_kpc.o build/wasm-selfhost/rt/kpc-libc.a
+
 ## The language runtime objects the browser links against are built by the rules
 ## below; the PLAYGROUND_RT list that names them is defined up near the
 ## check-playground-selfhost / playground targets so it is non-empty where those
@@ -5944,6 +6032,42 @@ build/wasm-selfhost/rt/c/%.o: libc/%.c build/skj-cc-wasm | build
 build/wasm-selfhost/rt/c/%.o: runtime/%.c build/skj-cc-wasm | build
 	@mkdir -p build/wasm-selfhost/rt/c
 	./build/skj-cc-wasm -DSKJ_LIBC_FLOAT -Iinclude -Ilibc -Iruntime -c -o $@ $<
+
+## The Kobold guest runtime for the WASM target (rt/kp.a).  The guest-owned object
+## runtimes (str_core.c, str_fmt.c, dynarr.c, map.c), the console I/O (kp_io.c over
+## the WASI write/read seam), and the shared number formatter (libc/numfmt.c) are
+## the same source the native AOT runtime (libkpaot.a) compiles, built here by
+## skj-cc-wasm for the wasm32 target (ILP32, f64 reals).  The platform bottom and
+## the start/host surface are WASM-specific: rt_wasm.c grows the guest heap from
+## the WASI libc break (__libc_sbrk) in place of the native mmap region, and
+## aot_wasm.c is the start file (main -> the renamed guest entry, the traps, the
+## ParamCount/ParamStr surface), the WASM twins of rt_host.c and aot_rt.c.  The
+## archive bundles the WASM libc too (str_fmt reaches snprintf/strtod), so a Kobold
+## program links against this one archive; coroutines (co*) and the libm-backed
+## host bridge (kp_host.c) are out of the WASM v1.
+## The start object (main -> the renamed guest entry) is a standalone object, not
+## an archive member: the entry link needs main as a root, and an archive member
+## is pulled only to resolve an undefined symbol, so main must be present
+## directly, the way pascal_rt.o is.  kp.a carries the rest, pulled on demand.
+KP_RT_WASM_CORE := kobold/str_core.c kobold/str_fmt.c kobold/dynarr.c kobold/map.c \
+                   kobold/kp_io.c libc/numfmt.c kobold/rt_wasm.c
+KP_WASM_LIBC_OBJS := $(patsubst %.c,build/wasm-selfhost/rt/c/%.o,$(notdir $(WASM_LIBC_SRCS)))
+KP_WASM_CFLAGS := -DKP_FREESTANDING -DKP_REAL=double -DSKJ_LIBC_FLOAT \
+                  -Iir -Ibackend -Ikobold -Iinclude -Ilibc -Iruntime
+build/wasm-selfhost/rt/kp_start.o: kobold/aot_wasm.c $(KP_HDRS) build/skj-cc-wasm | build
+	@mkdir -p build/wasm-selfhost/rt
+	./build/skj-cc-wasm $(KP_WASM_CFLAGS) -c -o $@ $<
+build/wasm-selfhost/rt/kp.a: $(KP_RT_WASM_CORE) $(KP_HDRS) $(KP_WASM_LIBC_OBJS) \
+                             build/skj-cc-wasm build/skj-ar | build
+	@mkdir -p build/wasm-selfhost/rt/kp
+	@rm -f build/wasm-selfhost/rt/kp/*.o
+	@for s in $(KP_RT_WASM_CORE); do \
+	    o=build/wasm-selfhost/rt/kp/`basename $$s | sed 's/\.c$$/.o/'`; \
+	    echo "  KPWASM $$s"; \
+	    ./build/skj-cc-wasm $(KP_WASM_CFLAGS) -c -o $$o $$s || exit 1; \
+	done
+	@rm -f $@
+	./build/skj-ar rcs $@ build/wasm-selfhost/rt/kp/*.o $(KP_WASM_LIBC_OBJS)
 
 ## Host Pascal runtime (native libc): x86-64 built by the host cc, aarch64 by
 ## the cross cc for running under qemu.

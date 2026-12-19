@@ -144,6 +144,15 @@ int main(void) {
 }
 EOF
 
+cat > "$S/hello.kp" <<'EOF'
+program p;
+var i: Integer;
+begin
+  for i := 1 to 3 do
+    WriteLn('kobold ', i);
+end.
+EOF
+
 check_lang scheme skj-sc.wasm   "$S/hello.scm" "" \
     "$(printf 'scheme 42')" 0
 check_lang pascal skj-pc.wasm   "$S/hello.pas" "$RT/pascal_rt.o $RT/wasi_file.o" \
@@ -161,6 +170,12 @@ check_lang moo    skj-mooc.wasm "$S/hello.moo" \
 # browser seeds into the worker memfs.
 check_lang c      skj-cc.wasm   "$S/hello.c" "$RT/c.a" \
     "$(printf 'c 1\nc 2\nc 3')" 0 "-Iinclude" "$ROOT/include"
+# Kobold links the force-linked start object (kp_start.o, carrying main) plus the
+# runtime archive (rt/kp.a: object runtimes, ARC, the gheap-over-sbrk bottom, and
+# the WASM libc); skj-ld.wasm pulls the members the program references, as in the
+# browser.
+check_lang kobold skj-kpc.wasm  "$S/hello.kp" "$RT/kp_start.o $RT/kp.a" \
+    "$(printf 'kobold 1\nkobold 2\nkobold 3')" 0
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]

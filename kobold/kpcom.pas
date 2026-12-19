@@ -275,11 +275,11 @@ type
     and pointer-versus-integer IR follow the target. Room to grow: endianness and
     the long-integer width would join it. }
   TTarget = record
-    PtrBytes: LongInt;   { guest pointer/handle width: 4 (ILP32: rv32/cf/mips)
+    PtrBytes: LongInt;   { guest pointer/handle width: 4 (ILP32: rv32/cf/mips/wasm)
                            or 8 (LP64: x86-64/arm64) }
     Arch: string;        { the target architecture this binary compiles for:
-                           'rv32', 'cf', 'x86-64', 'arm64', baked at build time
-                           from a KP_TARGET_* define. A unit is bound to one Arch
+                           'rv32', 'cf', 'x86-64', 'arm64', 'wasm', baked at build
+                           time from a KP_TARGET_* define. A unit is bound to one Arch
                            (not just one width), so the KPM header stamps it and
                            the reader rejects a cross-arch module. Empty when the
                            binary was built without a target define (the width tag
@@ -290,8 +290,9 @@ const
   { The guest pointer/handle width this compiler binary was built for, baked at
     build time the way cc's CC_PTR_SIZE is. It derives from the target
     architecture: skj-pc (or fpc) compiles kpcom with -d KP_TARGET_X64 or
-    -d KP_TARGET_ARM64 for an LP64 backend (8 bytes), and -d KP_TARGET_RV or
-    -d KP_TARGET_CF for an ILP32 backend (4 bytes). The width is a static
+    -d KP_TARGET_ARM64 for an LP64 backend (8 bytes), and -d KP_TARGET_RV,
+    -d KP_TARGET_CF, or -d KP_TARGET_WASM for an ILP32 backend (4 bytes). The width
+    is a static
     property of the binary, Plan 9 style: one front end per backend, native
     width, no cross flag. }
 {$IFDEF KP_TARGET_X64}
@@ -10866,11 +10867,22 @@ begin
   if (Length(argNodes) >= 1) and
      ((bname = 'inc') or (bname = 'dec')) then begin
     arg := argNodes[0];
-    cur := LowerExpr(arg);
-    if Length(argNodes) >= 2 then delta := LowerExpr(argNodes[1])
-    else delta := EmitLIC(1);
-    if bname = 'inc' then nm := 'ADD' else nm := 'SUB';
-    if IsInt64(Nodes[arg].Ty) then nm := nm + '64';
+    if IsInt64(Nodes[arg].Ty) then begin
+      { Int64: widen the current value and the step to 64-bit so ADD64/SUB64 see
+        two Int64 operands. A 32-bit step (the default EmitLIC(1), or an Integer
+        argument) would be an i64/i32 mismatch the WASM backend rejects and the
+        native backends silently narrow. }
+      cur := AsInt64(arg);
+      if Length(argNodes) >= 2 then delta := AsInt64(argNodes[1])
+      else delta := EmitLIC64(1);
+      if bname = 'inc' then nm := 'ADD64' else nm := 'SUB64';
+    end
+    else begin
+      cur := LowerExpr(arg);
+      if Length(argNodes) >= 2 then delta := LowerExpr(argNodes[1])
+      else delta := EmitLIC(1);
+      if bname = 'inc' then nm := 'ADD' else nm := 'SUB';
+    end;
     StoreScalarDesig(arg, EmitBin(nm, cur, delta));
     LowerBuiltin := -1;
     Exit;
@@ -10880,10 +10892,14 @@ begin
   if (Length(argNodes) = 1) and
      ((bname = 'succ') or (bname = 'pred')) then begin
     arg := argNodes[0];
-    cur := LowerExpr(arg);
-    if bname = 'succ' then nm := 'ADD' else nm := 'SUB';
-    if IsInt64(Nodes[arg].Ty) then nm := nm + '64';
-    LowerBuiltin := EmitBin(nm, cur, EmitLIC(1));
+    if IsInt64(Nodes[arg].Ty) then begin
+      if bname = 'succ' then nm := 'ADD64' else nm := 'SUB64';
+      LowerBuiltin := EmitBin(nm, AsInt64(arg), EmitLIC64(1));
+    end
+    else begin
+      if bname = 'succ' then nm := 'ADD' else nm := 'SUB';
+      LowerBuiltin := EmitBin(nm, LowerExpr(arg), EmitLIC(1));
+    end;
     Exit;
   end;
   { odd(x) is true when the low bit is set: (x and 1) <> 0, an i32 boolean }
@@ -15147,6 +15163,7 @@ begin
   {$IFDEF KP_TARGET_MIPS}  CurTarget.Arch := 'mips';   {$ENDIF}
   {$IFDEF KP_TARGET_X64}   CurTarget.Arch := 'x86-64'; {$ENDIF}
   {$IFDEF KP_TARGET_ARM64} CurTarget.Arch := 'arm64';  {$ENDIF}
+  {$IFDEF KP_TARGET_WASM}  CurTarget.Arch := 'wasm';   {$ENDIF}
 end;
 
 function CompileModule(const srcName, srcText: string): LongInt; export;

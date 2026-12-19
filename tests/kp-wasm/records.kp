@@ -1,0 +1,16 @@
+program shapes;
+type Point = record x, y: Integer; end;
+var p: Point;
+    squares: array of Integer;
+    tally: map of Integer;
+    i: Integer;
+begin
+  p.x := 3; p.y := 4;
+  WriteLn('point ', p.x, ',', p.y);
+  SetLength(squares, 5);
+  for i := 0 to 4 do squares[i] := i * i;
+  WriteLn('squares[4] = ', squares[4]);
+  tally['apples'] := 6;
+  tally['pears'] := 2;
+  WriteLn('fruit = ', tally['apples'] + tally['pears']);
+end.

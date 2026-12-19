@@ -62,8 +62,8 @@ to a `.wasm` module with no external toolchain (`make check-selfhost-wasm`
 proves its output matches the native cross compiler byte for byte).  The
 same self-hosting powers a multi-language browser playground (`make
 playground`, then serve `build/playground` over http) that compiles and runs
-C, TinScheme, Pascal, BASIC, and MooScript in a console, entirely client side,
-with syntax highlighting: each language's compiler is skjegg built to
+C, TinScheme, Pascal, BASIC, MooScript, and Kobold in a console, entirely client
+side, with syntax highlighting: each language's compiler is skjegg built to
 WebAssembly, and for the object+link languages the self-hosted `skj-ld.wasm`
 links the result against the language runtime, all in the browser.  C resolves
 its headers from a file bundle the page seeds into the compiler's in-memory
@@ -105,13 +105,17 @@ AArch64, MIPS, and WebAssembly.  It lowers the full C
 feature set and runs under a WASI runtime; the in-tree libc links there
 too, minus the coroutine and thread layer, which WASM cannot express
 without the Asyncify transform.  BASIC (`skj-bc-wasm`), Pascal
-(`skj-pc-wasm`), and MooScript (`skj-mooc-wasm`) target WebAssembly as well,
-each linking its runtime over the synthesized WASI runtime, so every front end
-now targets WebAssembly.  The MooScript WASM lane runs the full corpus,
+(`skj-pc-wasm`), MooScript (`skj-mooc-wasm`), and Kobold (`skj-kpc-wasm`, the
+Kobold front end composed with the shared WASM back end) target WebAssembly as
+well, each linking its runtime over the synthesized WASI runtime, so every front
+end now targets WebAssembly.  The MooScript WASM lane runs the full corpus,
 including the toy-host object and room tests.  Pascal builds for ColdFire, x86-64, AArch64,
 MIPS, and WebAssembly, and its Kobold dialect (via `skj-kpc` and the Kobold
-JIT) also targets RISC-V.  The Pascal WASM lane runs the integer corpus; reals
-wait on a freestanding float formatter.  MooScript otherwise builds for
+JIT) also targets RISC-V and, on WebAssembly, the browser playground
+(`make check-kp-wasm` runs its corpus; `skj-kpc.wasm` is the in-browser tool).
+Coroutines (`start`/`bind`/`yield`) are the one Kobold feature still out on the
+WASM target, awaiting the WasmFX stack-switching proposal.  The Pascal WASM lane
+runs the integer corpus; reals wait on a freestanding float formatter.  MooScript otherwise builds for
 ColdFire.  The genuine 32-bit ISAs
 (ColdFire, RISC-V RV32, MIPS) are ILP32; x86-64 and AArch64 are LP64,
 the pointer-width axis living in `ir/target.h`.

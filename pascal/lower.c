@@ -5278,11 +5278,19 @@ lower_call(struct node *n)
         amount = tgt->next ? lower_expr(tgt->next) : lower_const(1);
         if (tgt->kind == N_NAME && find_sym(tgt->name)) {
             struct sym *s = find_sym(tgt->name);
+            int i64 = is_i64_type_name(lvalue_type_name(tgt));
             cur_val = load_sym(s);
-            ins = emit(is_add ? IR_ADD : IR_SUB);
+            if (i64) {
+                amount = to_i64(amount);
+                cur_val = to_i64(cur_val);
+            }
+            ins = emit(i64 ? (is_add ? IR_ADD64 : IR_SUB64)
+                           : (is_add ? IR_ADD : IR_SUB));
             ins->dst = new_temp();
             ins->a = cur_val;
             ins->b = amount;
+            if (i64)
+                mark_i64(ins->dst);
             store_sym(s, ins->dst, 0);
             return 0;
         }
@@ -5296,7 +5304,8 @@ lower_call(struct node *n)
                 amount = to_i64(amount);
                 cur_val = to_i64(cur_val);
             }
-            ins = emit(is_add ? IR_ADD : IR_SUB);
+            ins = emit(i64 ? (is_add ? IR_ADD64 : IR_SUB64)
+                           : (is_add ? IR_ADD : IR_SUB));
             ins->dst = new_temp();
             ins->a = cur_val;
             ins->b = amount;

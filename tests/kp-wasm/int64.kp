@@ -1,0 +1,8 @@
+program i64;
+var x: Int64;
+begin
+  x := 5000000000;
+  Inc(x);
+  Inc(x, 3);
+  WriteLn(x);
+end.
