@@ -1,4 +1,4 @@
-/* rv.h : RISC-V RV32 assembler — shared types
+/* rv.h : RISC-V RV32 assembler, shared types
  *
  * A second front end for the assembler skeleton (asm_lex.c + asm_obj.c),
  * beside the ColdFire one.  It reads the GAS-syntax subset the RISC-V backend

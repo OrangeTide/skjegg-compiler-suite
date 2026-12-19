@@ -335,21 +335,50 @@ handle_directive(struct assembler *a, const char *dir)
     if (strcmp(dir, ".section") == 0) {
         lex_next(&a->lex);
         if (a->lex.tok.type == T_DOT_IDENT || a->lex.tok.type == T_IDENT) {
+            char name[128];
+            int kind;
+            /* Default kind from the name: a `.text.<fn>` / `.rodata.<fn>` /
+               `.data.<fn>` name (a base-section prefix) takes the matching kind,
+               so --gc-sections can drop it on its own and the default linker
+               script globs it back.  Any other name is its own output section
+               too; its kind comes from the flag string below, falling back to
+               writable data when none is given. */
             const char *n = a->lex.tok.str;
-            /* A `.text.<fn>` / `.rodata.<fn>` / `.data.<fn>` name (a base-section
-               prefix followed by '.') is its own output section, so --gc-sections
-               can drop it on its own; the default linker script globs it back
-               into the matching output section.  A bare base name, or anything
-               else, maps to the fixed base section as before. */
-            if (strncmp(n, ".text", 5) == 0)
-                a->cur_section = as_section_named(a, n, SECK_TEXT);
-            else if (strncmp(n, ".rodata", 7) == 0)
-                a->cur_section = as_section_named(a, n, SECK_RODATA);
-            else if (strncmp(n, ".data", 5) == 0)
-                a->cur_section = as_section_named(a, n, SECK_DATA);
-            else if (strncmp(n, ".bss", 4) == 0)
-                a->cur_section = as_section_named(a, n, SECK_BSS);
-            else a->cur_section = SEC_DATA;
+            if (strncmp(n, ".text", 5) == 0)        kind = SECK_TEXT;
+            else if (strncmp(n, ".rodata", 7) == 0) kind = SECK_RODATA;
+            else if (strncmp(n, ".bss", 4) == 0)    kind = SECK_BSS;
+            else                                    kind = SECK_DATA;
+            strncpy(name, n, sizeof name - 1);
+            name[sizeof name - 1] = '\0';
+            /* An explicit `,"flags"[,@type]` refines the kind: 'x' marks code,
+               'w' writable data, neither read-only; @nobits marks zero-fill
+               bss.  This is what a `__attribute__((section("name")))` emits. */
+            int alloc = 1;      /* no flag string => a content section (alloc) */
+            lex_next(&a->lex);
+            if (a->lex.tok.type == T_COMMA) {
+                lex_next(&a->lex);
+                if (a->lex.tok.type == T_STRING) {
+                    const char *fl = a->lex.tok.str;
+                    alloc = strchr(fl, 'a') != NULL;
+                    if (strchr(fl, 'x'))      kind = SECK_TEXT;
+                    else if (strchr(fl, 'w')) kind = SECK_DATA;
+                    else                      kind = SECK_RODATA;
+                    lex_next(&a->lex);
+                    if (a->lex.tok.type == T_COMMA) {
+                        lex_next(&a->lex);
+                        if (a->lex.tok.type == T_AT)
+                            lex_next(&a->lex);
+                        if ((a->lex.tok.type == T_IDENT ||
+                             a->lex.tok.type == T_DOT_IDENT) &&
+                            strcmp(a->lex.tok.str, "nobits") == 0)
+                            kind = SECK_BSS;
+                    }
+                }
+            }
+            /* A non-allocated section (e.g. .note.GNU-stack, flags "") carries
+               no program content: leave the current section unchanged. */
+            if (alloc)
+                a->cur_section = as_section_named(a, name, kind);
         }
         skip_to_eol(&a->lex);
         return;

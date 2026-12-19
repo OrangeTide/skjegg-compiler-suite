@@ -113,7 +113,7 @@ awk '
         code = blank($0)
         # One record per (line, column, operator) that can be mutated.
         # The patterns are strings rather than regex constants: awk reads
-        # a /…/ passed as an argument as a match against the whole record
+        # a /.../ passed as an argument as a match against the whole record
         # and hands the function a boolean.
         site("[^<>=!+*/-]<[^<=]", "<",   "<=")
         site("[^<>=!]>[^>=]",     ">",   ">=")

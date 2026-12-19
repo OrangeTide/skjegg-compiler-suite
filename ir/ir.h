@@ -266,6 +266,10 @@ struct ir_asm_op {
                            backends pick a 32- or 64-bit register name by it */
     int is_output;
     int is_inout;       /* "+": read and written (one operand) */
+    int is_mem;         /* "m"/"o"/"V": a memory operand.  temp holds the
+                           operand's ADDRESS (not its value); the backend
+                           substitutes %N as a register-indirect reference and
+                           does no value load or store-back. */
 };
 
 struct ir_asm_info {
@@ -330,6 +334,17 @@ struct ir_func {
                              when debug info is off.  The per-statement line lives
                              on each IR_LOC marker (its imm). */
     int is_local;
+    int is_weak;        /* GNU weak: emit a weak symbol a strong definition
+                           overrides at link (.weak instead of .globl) */
+    int is_naked;       /* GNU naked: emit the body only, no prologue/epilogue.
+                           The body is expected to be entirely inline asm. */
+    int is_interrupt;   /* GNU interrupt: an ISR.  The backend saves every
+                           caller-saved register the interrupted context owns
+                           (on top of the usual callee-saved frame) and returns
+                           with the architecture's interrupt-return instruction
+                           instead of a normal return. */
+    const char *section; /* GNU section("name"): emit the function into this
+                           section instead of the default .text; NULL = default */
     int nparams;
     int nslots;
     int *slot_size;
@@ -399,8 +414,11 @@ struct ir_global {
     struct ir_init *inits;  /* non-null: aggregate byte image (see ir_init) */
     int is_ptr;
     int is_local;
+    int is_weak;        /* GNU weak: emit a weak symbol (.weak) */
     int is_export;      /* a unit's exported var: visible to other modules at link */
     int is_rodata;      /* an immutable global (string literal, real pool, const): read-only */
+    const char *section; /* GNU section("name"): emit into this section instead
+                            of the default .data/.bss/.rodata; NULL = default */
     int is_strobj;      /* a static string object: the backend emits the {refcount,kind,len,cap}
                            header in target endianness, then init_string as the text + NUL.
                            Keeps the Kobold string descriptor endian-correct on a big-endian
@@ -414,9 +432,22 @@ struct ir_global {
     struct ir_global *next;
 };
 
+/* A GNU alias("target"): a second symbol for an existing definition in the same
+   object.  The backends emit it as a co-located label just before the target's
+   own label (no .set, which the in-tree assemblers do not honour), so both
+   names resolve to one address. */
+struct ir_alias {
+    const char *name;       /* the alias symbol */
+    const char *target;     /* the symbol it names, defined in this object */
+    int is_weak;            /* also __attribute__((weak)): emit .weak not .globl */
+    int is_local;           /* a static alias: internal linkage, no .globl/.weak */
+    struct ir_alias *next;
+};
+
 struct ir_program {
     struct ir_func *funcs;
     struct ir_global *globals;
+    struct ir_alias *aliases;
 };
 
 /****************************************************************

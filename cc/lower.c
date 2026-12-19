@@ -168,6 +168,39 @@ asm_operand_pin(struct cc_node *op)
     return NULL;
 }
 
+/* True when a constraint names a plain memory operand class ("m", "o", "V").
+   The operand's ADDRESS is placed in a register and the template's %N expands
+   to a register-indirect reference, so the asm instruction accesses memory
+   directly.  The leading =/+/&/% modifiers are skipped first. */
+static int
+asm_constraint_memory(const char *c, int len)
+{
+    int i = 0;
+    while (i < len &&
+           (c[i] == '=' || c[i] == '+' || c[i] == '&' || c[i] == '%'))
+        i++;
+    for (; i < len; i++)
+        if (c[i] == 'm' || c[i] == 'o' || c[i] == 'V')
+            return 1;
+    return 0;
+}
+
+/* True when a constraint names an auto-increment/decrement memory class ("<",
+   ">").  These imply a side-effecting addressing mode the backends do not
+   model, so they are rejected rather than treated as a plain memory operand. */
+static int
+asm_constraint_autoincdec(const char *c, int len)
+{
+    int i = 0;
+    while (i < len &&
+           (c[i] == '=' || c[i] == '+' || c[i] == '&' || c[i] == '%'))
+        i++;
+    for (; i < len; i++)
+        if (c[i] == '<' || c[i] == '>')
+            return 1;
+    return 0;
+}
+
 /****************************************************************
  * Global tracking
  ****************************************************************/
@@ -4580,6 +4613,7 @@ lower_stmt(struct cc_node *n)
             k = 0;
             for (o = n->a; o; o = o->next, k++) {
                 int inout = (o->slen >= 1 && o->sval[0] == '+');
+                int is_mem = asm_constraint_memory(o->sval, o->slen);
                 out_addr[k] = lower_addr(o->a);
                 out_ty[k] = lvalue_type(o->a);
                 /* a float asm operand would live in a float register, which
@@ -4589,26 +4623,41 @@ lower_stmt(struct cc_node *n)
                 if (is_float_type(out_ty[k]))
                     die("lower:%d: a float extended-asm operand is not "
                         "supported yet", n->line);
+                if (asm_constraint_autoincdec(o->sval, o->slen))
+                    die("lower:%d: an auto-increment/decrement asm operand "
+                        "constraint (\"<\"/\">\") is not supported", n->line);
                 info->ops[k].constraint =
                     arena_strndup(lower_arena, o->sval, o->slen);
                 info->ops[k].pin_reg = asm_operand_pin(o);
                 info->ops[k].size = cc_type_size(out_ty[k]);
                 info->ops[k].is_output = 1;
                 info->ops[k].is_inout = inout;
-                info->ops[k].temp = inout ? lower_expr(o->a) : new_temp();
+                info->ops[k].is_mem = is_mem;
+                /* A memory operand hands the asm the lvalue's ADDRESS (reuse
+                   out_addr[k], already computed), so the instruction writes
+                   memory directly; there is no value temp to load first or
+                   store back. */
+                info->ops[k].temp = is_mem ? out_addr[k]
+                                   : inout ? lower_expr(o->a) : new_temp();
             }
             /* inputs */
             for (o = n->b; o; o = o->next, k++) {
+                int is_mem = asm_constraint_memory(o->sval, o->slen);
                 if (is_float_type(lvalue_type(o->a)))
                     die("lower:%d: a float extended-asm operand is not "
                         "supported yet", n->line);
+                if (asm_constraint_autoincdec(o->sval, o->slen))
+                    die("lower:%d: an auto-increment/decrement asm operand "
+                        "constraint (\"<\"/\">\") is not supported", n->line);
                 info->ops[k].constraint =
                     arena_strndup(lower_arena, o->sval, o->slen);
                 info->ops[k].pin_reg = asm_operand_pin(o);
                 info->ops[k].size = cc_type_size(lvalue_type(o->a));
                 info->ops[k].is_output = 0;
                 info->ops[k].is_inout = 0;
-                info->ops[k].temp = lower_expr(o->a);
+                info->ops[k].is_mem = is_mem;
+                /* a memory input hands the asm the operand's ADDRESS */
+                info->ops[k].temp = is_mem ? lower_addr(o->a) : lower_expr(o->a);
             }
             k = 0;
             for (o = n->c; o; o = o->next, k++)
@@ -4619,7 +4668,10 @@ lower_stmt(struct cc_node *n)
             ins->asm_info = info;
 
             for (k = 0; k < no; k++)
-                emit_store(out_addr[k], info->ops[k].temp, out_ty[k]);
+                /* a memory output was written in place by the asm; only a
+                   register output's result temp needs storing to its lvalue */
+                if (!info->ops[k].is_mem)
+                    emit_store(out_addr[k], info->ops[k].temp, out_ty[k]);
         }
         return;
     }
@@ -4638,6 +4690,10 @@ lower_function(struct cc_node *fndef)
 {
     struct ir_func *fn = ir_new_func(lower_arena, fndef->name);
     fn->is_local = fndef->is_static;
+    fn->is_weak = fndef->is_weak;
+    fn->is_naked = fndef->is_naked;
+    fn->is_interrupt = fndef->is_interrupt;
+    fn->section = fndef->section;
     fn->src_file = cc_debug ? (fndef->file ? fndef->file : cc_src_file) : NULL;
     last_loc_line = 0;
     cur_fn = fn;
@@ -4650,6 +4706,14 @@ lower_function(struct cc_node *fndef)
 
     struct cc_type *ftype = fndef->decl_type;
     int rcls[4];
+    /* An interrupt handler takes no parameters here: GCC passes an implicit
+       interrupt-frame pointer (and an error code for some vectors), which this
+       compiler does not model, so a declared parameter would read a register
+       the hardware did not set.  Reject it rather than miscompile. */
+    if (fn->is_interrupt && ftype->params)
+        die("lower:%d: an __attribute__((interrupt)) handler must take no "
+            "parameters (the implicit frame and error-code arguments are not "
+            "modelled)", fndef->line);
     /* Arm the inline-drop recovery: an inline function that hits any long
        double reject (its signature, body, or a dead call into a long double
        helper) longjmps back here and is dropped, since an inline definition
@@ -4863,6 +4927,22 @@ lower_global_decl(struct cc_node *gn)
 {
     struct cc_type *t = gn->decl_type;
 
+    /* __attribute__((alias("target"))): this declaration defines no storage of
+       its own; it is a second name for `target`, which must be defined in this
+       same translation unit.  Register the symbol for type-checking, then record
+       the alias for the backend to emit as a co-located label beside the target. */
+    if (gn->alias) {
+        struct ir_alias *al = arena_zalloc(lower_arena, sizeof *al);
+        al->name = arena_strdup(lower_arena, gn->name);
+        al->target = arena_strdup(lower_arena, gn->alias);
+        al->is_weak = gn->is_weak;
+        al->is_local = gn->is_static;
+        al->next = cur_prog->aliases;
+        cur_prog->aliases = al;
+        add_global(gn->name, t, t->kind == TY_FUNC);
+        return;
+    }
+
     /* T x = (T){...} is just T x = {...} (see lower_local_decl) */
     if (gn->a && gn->a->kind == ND_COMPOUND_LIT &&
         compound_matches(t, gn->a->decl_type))
@@ -4904,7 +4984,9 @@ lower_global_decl(struct cc_node *gn)
        marked it .globl and the symbols collided at link time; only skjegg
        compiling multi-TU code with a shared static name exercised it. */
     g->is_local = gn->is_static;
+    g->is_weak = gn->is_weak;
     g->is_rodata = type_is_readonly(t);
+    g->section = gn->section;
 
     if (wants_image(t, gn->a)) {
         /* an aggregate global (struct/union, or an array of one) is a byte

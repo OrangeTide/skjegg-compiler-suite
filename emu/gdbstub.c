@@ -436,7 +436,7 @@ handle_packet(struct gdb *s, const char *p)
             }
             return send_packet(s, "OK") == 0;
         }
-        if (p[1] == '2') {              /* Z2,addr,kind — kind is the length */
+        if (p[1] == '2') {              /* Z2,addr,kind: kind is the length */
             char *end;
             uint64_t addr = strtoull(p + 3, &end, 16);
             uint32_t len = (*end == ',') ? (uint32_t)strtoul(end + 1, NULL, 16) : 1;

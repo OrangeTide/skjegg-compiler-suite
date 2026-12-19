@@ -31,27 +31,28 @@ enum cc_tok {
     /* identifier */
     TOK_IDENT,
 
-    /* keywords — types */
+    /* keywords: types */
     TOK_VOID, TOK_BOOL, TOK_CHAR, TOK_SHORT, TOK_INT, TOK_LONG,
     TOK_FLOAT16, TOK_FLOAT, TOK_DOUBLE, TOK_SIGNED, TOK_UNSIGNED,
     TOK_STRUCT, TOK_UNION, TOK_ENUM, TOK_TYPEDEF,
     TOK_CONST, TOK_VOLATILE, TOK_RESTRICT, TOK_INLINE,
 
-    /* keywords — storage */
+    /* keywords: storage */
     TOK_EXTERN, TOK_STATIC, TOK_AUTO, TOK_REGISTER,
 
-    /* keywords — control */
+    /* keywords: control */
     TOK_IF, TOK_ELSE, TOK_WHILE, TOK_DO, TOK_FOR,
     TOK_SWITCH, TOK_CASE, TOK_DEFAULT,
     TOK_BREAK, TOK_CONTINUE, TOK_RETURN, TOK_GOTO,
 
-    /* keywords — misc */
+    /* keywords: misc */
     TOK_SIZEOF,
     TOK_ALIGNOF,
     TOK_ALIGNAS,
     TOK_STATIC_ASSERT,
     TOK_GENERIC,
     TOK_ASM,
+    TOK_ATTRIBUTE,      /* __attribute__ / __attribute: a GNU attribute list follows */
 
     /* punctuation */
     TOK_LPAREN, TOK_RPAREN,
@@ -135,6 +136,7 @@ struct cc_type {
     char *tag;
     int size;
     int align;
+    int packed;                 /* __attribute__((packed)): no inter-field padding */
 
     struct cc_type *next;       /* for linked lists */
 };
@@ -152,6 +154,26 @@ struct cc_field {
     int bits;        /* bit-field width, 0 = ordinary field */
     int bit_off;     /* bit position within the storage unit at `offset` */
     struct cc_field *next;
+};
+
+/****************************************************************
+ * GNU __attribute__ set the compiler recognizes
+ *
+ * Attributes are parsed wherever GCC allows them (before a declaration's type,
+ * after the declarator, trailing a function definition's header) and the few
+ * the toolchain acts on are collected here; any other attribute is accepted and
+ * ignored, with a one-line warning the first time each unknown name is seen.
+ ****************************************************************/
+
+struct cc_attrs {
+    int naked;          /* naked: emit the body with no prologue/epilogue */
+    int interrupt;      /* interrupt: an interrupt handler (accepted, see note) */
+    int used;           /* used: keep the symbol even if it looks unreferenced */
+    int weak;           /* weak: emit a weak symbol, overridable at link time */
+    int aligned;        /* aligned(n): requested alignment in bytes, 0 = none */
+    int packed;         /* packed: cap aggregate field alignment at 1 */
+    char *section;      /* section("name"): place the symbol there, NULL = default */
+    char *alias;        /* alias("target"): this symbol is an alias for target */
 };
 
 /****************************************************************
@@ -243,6 +265,13 @@ struct cc_node {
     int is_extern;
     int is_inline;
     int align;          /* _Alignas requested alignment (0 = default) */
+
+    /* GNU attributes gathered for this declaration (ND_FUNC_DEF / ND_GLOBAL_DECL) */
+    int is_naked;
+    int is_interrupt;
+    int is_weak;
+    char *section;      /* section("name"), or NULL */
+    char *alias;        /* alias("target"), or NULL */
 };
 
 /****************************************************************

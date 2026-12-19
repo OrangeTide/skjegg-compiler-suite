@@ -1,4 +1,4 @@
-/* ld.h : static linker for ELF32 big-endian (ColdFire/m68k) — shared types */
+/* ld.h : static linker for ELF32 big-endian (ColdFire/m68k), shared types */
 
 #ifndef LD_H
 #define LD_H

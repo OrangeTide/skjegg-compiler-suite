@@ -866,8 +866,8 @@
       return;
     }
     if (m.type === "project-compiled") {
-      log("Compiled " + m.total + " objects; linking the project…", "log-info");
-      status.textContent = "linking project…";
+      log("Compiled " + m.total + " objects; linking the project...", "log-info");
+      status.textContent = "linking project...";
       projPhase = "link";
       linker.postMessage({
         type: "link", linkerUrl: "skj-ld.wasm", toolName: "skj-ld",
@@ -889,8 +889,8 @@
       if (m.link) {
         // relocatable object: link it against the runtime next
         var lang = LANGS[curLang];
-        log("Compiled " + m.bytes.byteLength + " bytes; linking…", "log-info");
-        status.textContent = "linking…";
+        log("Compiled " + m.bytes.byteLength + " bytes; linking...", "log-info");
+        status.textContent = "linking...";
         // the runtime inputs: the language's own objects plus any staged unit
         // archives (e.g. the Pascal canvas unit), passed as inline bytes
         var rt = lang.runtime.concat(pendingUnits.map(function (u) {
@@ -928,7 +928,7 @@
         log("Linked " + projCfg.out + ": " + m.bytes.byteLength + " bytes.", "log-ok");
         enableDownload();
         projPhase = "selftest";
-        status.textContent = "self-testing the built compiler…";
+        status.textContent = "self-testing the built compiler...";
         compiler.postMessage({
           type: "compile", moduleBytes: builtModule.slice(0),
           toolName: projCfg.tool, args: projCfg.testArgs, memfs: projFiles,
@@ -962,7 +962,7 @@
       // the in-page runner has no canvas; nudge the user to the runner tab once
       if (!hintedCanvas) {
         hintedCanvas = true;
-        log("This program draws to a canvas. Use ‘Run in new tab’ to see it.",
+        log("This program draws to a canvas. Use 'Run in new tab' to see it.",
             "log-info");
       }
       return;
@@ -986,11 +986,11 @@
     if (!compilerReady || busy || viewing) return;
     var lang = LANGS[curLang];
     setBusy(true); invalidate();
-    status.textContent = lang.bundle ? "loading files…" : "compiling…";
+    status.textContent = lang.bundle ? "loading files..." : "compiling...";
     Promise.all([ensureBundle(lang), ensureUnits(lang)]).then(function (res) {
       var bundle = res[0], units = res[1];
       pendingUnits = units;             // reused by the link step below
-      status.textContent = "compiling…";
+      status.textContent = "compiling...";
       var argstr = (lang.args || []).join(" ");
       log("$ " + lang.tool + (argstr ? " " + argstr : "") + " -o " +
           (lang.link ? "out.o" : "out.wasm") + " source." + lang.ext, "log-info");
@@ -1019,7 +1019,7 @@
   runBtn.addEventListener("click", function () {
     if (!lastModule || busy) return;
     setBusy(true);
-    status.textContent = "running…";
+    status.textContent = "running...";
     log("$ ./out.wasm", "log-info");
     // copy the buffer so the worker transfer does not consume lastModule
     runner.postMessage({ type: "run", wasm: lastModule.slice(0) });
@@ -1097,8 +1097,8 @@
     builtModule = null;
     downloadBtn.style.display = "none"; downloadBtn.disabled = true;
     setBusy(true); invalidate();
-    log("[project] " + cfg.label + ": fetching sources…", "log-info");
-    status.textContent = "fetching project sources…";
+    log("[project] " + cfg.label + ": fetching sources...", "log-info");
+    status.textContent = "fetching project sources...";
     fetchBundleGz(cfg.bundle).then(function (files) {
       projFiles = {};
       var units = [];
@@ -1110,9 +1110,9 @@
                        args: cfg.cflags });
       });
       if (!units.length) throw new Error("the bundle has no compilation units");
-      log("[project] " + units.length + " translation units; compiling…", "log-info");
+      log("[project] " + units.length + " translation units; compiling...", "log-info");
       projPhase = "compile";
-      status.textContent = "compiling project…";
+      status.textContent = "compiling project...";
       compiler.postMessage({
         type: "compile-project", compilerUrl: cfg.compiler, toolName: cfg.tool,
         files: projFiles, units: units, args: cfg.cflags
@@ -1140,13 +1140,13 @@
   function populateHelp() {
     helpSel.innerHTML = "";
     var head = document.createElement("option");
-    head.value = ""; head.textContent = "Help…"; helpSel.appendChild(head);
+    head.value = ""; head.textContent = "Help..."; helpSel.appendChild(head);
     (LANGS[curLang].docs || []).forEach(function (d) {
       var o = document.createElement("option");
       o.value = d.href; o.textContent = d.title; helpSel.appendChild(o);
     });
     var idx = document.createElement("option");
-    idx.value = "../index.html"; idx.textContent = "All manuals…";
+    idx.value = "../index.html"; idx.textContent = "All manuals...";
     helpSel.appendChild(idx);
   }
   helpSel.addEventListener("change", function () {

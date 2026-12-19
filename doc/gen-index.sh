@@ -77,6 +77,7 @@ cat <<'HEAD'
     h1 { font-family: "IBM Plex Sans", sans-serif; margin-bottom: 0.1em; font-size: 2.1rem; }
     .subtitle { color: #8b7a68; margin-top: 0; font-size: 1.1rem; }
     .lede { color: #5a4f45; }
+    .name-note { color: #8b7a68; font-size: 0.95rem; }
     h2 { font-family: "IBM Plex Sans", sans-serif; margin-top: 2.2rem;
          padding-bottom: 0.3rem; border-bottom: 2px solid #e7ddd0; font-size: 1.4rem; }
     h3 { margin: 1.4rem 0 0.4rem; font-size: 1.05rem; color: #6b5d4f;
@@ -117,8 +118,13 @@ cat <<'HEAD'
   <p class="lede">
     Try the languages in your browser: the
     <a href="playground/">playground</a> compiles and runs C, TinScheme,
-    Pascal, BASIC, and MooScript entirely client side, with syntax
+    Pascal, Kobold, BASIC, and MooScript entirely client side, with syntax
     highlighting, using skjegg's own compilers built to WebAssembly.
+  </p>
+  <p class="name-note">
+    Norwegian: <em>skjegg</em>, beard. From the idiom
+    <em lang="no">&Aring; st&aring; med skjegget i postkassa</em>, to get your
+    beard stuck in the mailbox.
   </p>
 HEAD
 

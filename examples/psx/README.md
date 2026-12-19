@@ -13,14 +13,14 @@ The screenshots below are captured from the BASIC builds (`hello.bas`,
 [the BASIC module guide](../../doc/languages/basic-modules.md) for how `psx.bas`
 binds the C library with `EXTERNAL` declarations.
 
-## hello — the GPU
+## hello: the GPU
 
 A yellow square bounces across a dark-blue field: GPU bring-up, a flat-colored
 rectangle, vsync, and the double buffer.
 
 ![hello](screenshots/hello.png)
 
-## cube — 3D through the GTE
+## cube: 3D through the GTE
 
 A spinning cube: eight corners projected through the GTE each frame, six faces
 drawn back to front from the ordering table. No matrix or vertex array crosses
@@ -28,7 +28,7 @@ the language boundary; the pointer-free GTE helpers take and return scalars.
 
 ![cube](screenshots/cube.png)
 
-## sprite — textures
+## sprite: textures
 
 A texture drawn as a plain sprite and a solid texture drawn rotated, both by
 integer handle. The raw TIM pointer stays on the C side in a small accessor

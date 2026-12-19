@@ -111,6 +111,64 @@ classes `static`, `extern`, `auto`, and `register` and the qualifiers `const`,
 `volatile`, and `restrict` are accepted (`auto`, `register`, and the qualifiers
 do not change code generation).
 
+### GNU attributes
+
+The compiler parses `__attribute__((...))` (and the `__attribute` spelling)
+wherever GCC accepts it: before a declaration's type, inside the declaration
+specifiers, trailing a declarator, trailing a function definition's header, on a
+`struct` / `union` / `enum` specifier, and on parameters and members. It takes
+both the plain and the reserved spellings (`naked` and `__naked__`). The
+attributes the toolchain acts on are:
+
+- `section("name")` places a function or a global variable in the named
+  section instead of the default `.text` / `.data` / `.rodata`. The in-tree
+  assemblers emit the section directive, so the placement survives to the
+  object file.
+- `naked` emits a function body with no prologue or epilogue. The body is
+  expected to be entirely inline `asm`; the compiler sets up no frame, saves no
+  registers, and emits no return. Use it for a trampoline or an entry stub
+  written in assembly.
+- `interrupt` marks an interrupt service routine. On top of the usual
+  callee-saved frame the backend saves every caller-saved integer register the
+  interrupted context owns, and returns with the architecture's interrupt-return
+  instruction (`iretq` on x86-64, `mret` on RISC-V, `eret` on MIPS and AArch64,
+  `rte` on ColdFire) instead of a normal return. Each backend emits that return
+  instruction as its raw encoding, since the in-tree assemblers have no mnemonic
+  for these privileged forms. An ISR must take no parameters: this compiler does
+  not model GCC's implicit interrupt-frame and error-code arguments, and a
+  declared parameter is a compile error rather than a silent miscompile. An ISR
+  should return `void` and not end in a tail call. The frame preserves the
+  integer registers only: it does not save floating-point state beyond the
+  ordinary frame, nor the HI and LO multiply registers on MIPS, so an ISR that
+  needs those must save them itself.
+- `aligned(n)` raises the alignment of a global variable.
+- `weak` on a function or a global variable emits a weak symbol (`.weak`
+  instead of `.globl`) that a strong definition in another object overrides at
+  link time, and may stay undefined. The five in-tree assemblers all accept the
+  `.weak` directive.
+- `alias("target")` makes the declared function or variable a second name for
+  `target`, which must be defined in the same translation unit. The native
+  backends emit the alias as a co-located label just before the target's own
+  label, so both names resolve to one address (the in-tree assemblers do not
+  honour a `.set` symbol assignment, so the label form is used instead). It is
+  not available on the WASM target, whose object model has no equivalent, and
+  the in-process JIT does not resolve it; both reject it rather than emit a
+  broken object. An `alias` may also be `weak` or `static`.
+- `packed` on a `struct` or `union` removes inter-field padding: every field
+  aligns at 1 and the aggregate carries no tail padding, matching a C
+  `__attribute__((packed))` layout. Both the leading
+  (`struct __attribute__((packed)) S { ... }`) and trailing
+  (`struct S { ... } __attribute__((packed))`) positions are honoured.
+
+`visibility`, `always_inline`, `noinline` and `gnu_inline` are recognised and
+accepted without effect and without a warning: skjegg links statically, so
+symbol visibility does not change the final binary, and skj-cc does not inline,
+so `always_inline` is advisory and `noinline` is already satisfied.
+
+Any other attribute (`noreturn`, `format`, `cold`, and the rest) is accepted and
+ignored, with a one-line warning the first time each name is seen, so a hint the
+toolchain does not honour does not stop a compile.
+
 ## Statements
 
 All C statements are supported: `if` / `else`, `while`, `do` / `while`, `for`
@@ -118,6 +176,23 @@ All C statements are supported: `if` / `else`, `while`, `do` / `while`, `for`
 `break`, `continue`, `return`, `goto` and labels, compound blocks, and
 expression statements. A basic `asm` / `asm volatile` statement emits one
 verbatim instruction string per backend.
+
+**Extended inline asm** (`asm(template : outputs : inputs : clobbers)`) is
+supported on every native backend. The template's `%0`, `%1`, ... expand to the
+operands in order, and `%%` emits a literal `%`. Supported operand constraints:
+a general register (`r`, or the ColdFire classes `d`/`a`), an output (`=`), a
+read-write operand (`+`), an early-clobber (`&`), the x86 single-register
+constraints (`a`, `b`, `c`, `d`, `S`, `D` for the named register), and a
+`{%reg}` pin. A GNU local register variable (`register T x __asm__("reg")`)
+binds its operand to that register. Clobber names are accepted, including
+`"memory"` and `"cc"`. A **memory** operand constraint (`m`, `o`, `V`) is also
+supported: the compiler places the operand's address in a register and the
+template's `%N` expands to a register-indirect reference (`[reg]` on x86-64,
+`0(reg)` on RISC-V and MIPS, `(%aN)` on ColdFire, `[xN]` on AArch64), so the asm
+reads and writes the object in memory directly. The compiler rejects an
+auto-increment/decrement constraint (`<`, `>`) and a floating-point operand for
+now. Extended asm is a native-backend feature: the WASM target and the
+in-process JIT do not provide it.
 
 The GNU **labels as values** extension is supported: `&&label` is the address of
 a label (a `void *`) and `goto *expr` is a computed jump through such a value, so
@@ -238,3 +313,7 @@ Not yet implemented, with no fundamental obstacle:
   goto itself and a run-time-filled dispatch table work on every backend; only the
   constant-initializer form is missing (it needs a data relocation to a local
   label), and it is a clean compile error rather than a miscompile.
+- A floating-point operand, or an auto-increment/decrement operand constraint
+  (`<`/`>`), in extended inline asm. Both are rejected at compile time (a clean
+  error, not a miscompile); register and memory (`m`/`o`/`V`) operands cover the
+  rest.

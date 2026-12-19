@@ -2315,19 +2315,19 @@ capture_command(const char *text)
  * expand_string - expand variables and process quoting in a word.
  *
  * Quoting rules:
- * - Single quotes '...' — copy literally, no expansion
- * - Double quotes "..." — expand $var inside, literal everything else
- * - Backslash \x — copy x literally (outside single quotes)
- * - $NAME, ${NAME} — expand variable
- * - $? — last exit status
- * - $$ — shell pid
- * - $0-$9, ${N} — positional parameters ($0 is the shell or function name)
- * - $#, ${#} — number of positional parameters
- * - $@ / $* — all positional parameters (field-split when unquoted; emitted
+ * - Single quotes '...': copy literally, no expansion
+ * - Double quotes "...": expand $var inside, literal everything else
+ * - Backslash \x: copy x literally (outside single quotes)
+ * - $NAME, ${NAME}: expand variable
+ * - $?: last exit status
+ * - $$: shell pid
+ * - $0-$9, ${N}: positional parameters ($0 is the shell or function name)
+ * - $#, ${#}: number of positional parameters
+ * - $@ / $*: all positional parameters (field-split when unquoted; emitted
  *   directly rather than through a single value, since they span several words)
- * - $(cmd) — command substitution; $((expr)) — arithmetic
- * - $NAME, ${NAME} — shell variable
- * - Everything else — copy through
+ * - $(cmd): command substitution; $((expr)): arithmetic
+ * - $NAME, ${NAME}: shell variable
+ * - Everything else: copy through
  *
  * Returns arena-allocated expanded string.
  */
@@ -2360,17 +2360,17 @@ restart:
 #define EMIT(c) EMITF((c), 0)
 
     while (*s) {
-        /* single quote toggle — not inside double quotes */
+        /* single quote toggle: not inside double quotes */
         if (*s == '\'' && quoting != 2) {
             quoting = (quoting == 1) ? 0 : 1;
             s++;
-        } else if (*s == '"' && quoting != 1) { /* double quote toggle — not inside single quotes */
+        } else if (*s == '"' && quoting != 1) { /* double quote toggle: not inside single quotes */
             quoting = (quoting == 2) ? 0 : 2;
             s++;
         } else if (quoting == 1) { /* inside single quotes, everything is literal */
             EMIT(*s);
             s++;
-        } else if (*s == '\\' && s[1]) { /* backslash escape — outside single quotes */
+        } else if (*s == '\\' && s[1]) { /* backslash escape: outside single quotes */
             s++;
             EMIT(*s);
             s++;
@@ -2379,17 +2379,17 @@ restart:
             value = NULL;
 
             if (*s == '?') {
-                /* $? — last exit status */
+                /* $?: last exit status */
                 snprintf(num_buf, sizeof(num_buf), "%d", last_status);
                 value = num_buf;
                 s++;
             } else if (*s == '$') {
-                /* $$ — shell pid */
+                /* $$: shell pid */
                 snprintf(num_buf, sizeof(num_buf), "%d", (int)getpid());
                 value = num_buf;
                 s++;
             } else if (s[0] == '(' && s[1] == '(') {
-                /* $((expr)) — arithmetic. Evaluate, then skip past the
+                /* $((expr)): arithmetic. Evaluate, then skip past the
                  * matching )) by tracking paren depth from 2. */
                 int depth = 2;
                 s += 2;
@@ -2401,7 +2401,7 @@ restart:
                     s++;
                 }
             } else if (*s == '(') {
-                /* $(cmd) — command substitution: run cmd, insert its output */
+                /* $(cmd), command substitution: run cmd, insert its output */
                 int depth = 1;
                 const char *cstart;
                 char *ctext;
@@ -2421,12 +2421,12 @@ restart:
                 if (*s == ')') s++;	/* consume ')' */
                 value = capture_command(ctext);
             } else if (*s == '#') {
-                /* $# — number of positional parameters */
+                /* $#: number of positional parameters */
                 snprintf(num_buf, sizeof(num_buf), "%d", pos_nparams);
                 value = num_buf;
                 s++;
             } else if (*s == '@' || *s == '*') {
-                /* $@ / $* — all positional parameters, space separated */
+                /* $@ / $*: all positional parameters, space separated */
                 int k, f = (quoting == 0) ? 1 : 0;
 
                 for (k = 0; k < pos_nparams; k++) {
@@ -2487,7 +2487,7 @@ restart:
                 name_buf[namelen] = '\0';
                 value = get_var(name_buf);
             } else {
-                /* bare $ at end or before non-name char — literal $ */
+                /* bare $ at end or before non-name char: literal $ */
                 EMIT('$');
                 continue;
             }

@@ -364,5 +364,5 @@ pulls in the `cpp` library automatically.
 
 ## Name
 
-Norwegian: *skjegg* (beard).  From the idiom *a sta med skjegget i
+Norwegian: *skjegg* (beard).  From the idiom *Å stå med skjegget i
 postkassa*, to get your beard stuck in the mailbox.

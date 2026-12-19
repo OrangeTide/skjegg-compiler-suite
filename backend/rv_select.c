@@ -724,6 +724,17 @@ compute_used_fregs(struct ir_func *fn)
  * Prologue / epilogue
  ****************************************************************/
 
+/* The caller-saved registers an interrupt handler must preserve for the
+   interrupted context (t0-t6 and a0-a7; ra and the s-registers are already
+   saved by the standard frame).  Saved in an SP-relative block that wraps the
+   standard frame, so the frame's FP-relative geometry is untouched. */
+static const int rv_isr[] = {
+    5, 6, 7, 28, 29, 30, 31,            /* t0-t6 */
+    10, 11, 12, 13, 14, 15, 16, 17,     /* a0-a7 */
+};
+#define RV_NISR ((int)(sizeof rv_isr / sizeof rv_isr[0]))
+#define RV_ISR_BYTES ((RV_NISR * 4 + 15) & ~15)
+
 static void
 emit_prologue(struct rv_mc *m, struct ir_func *fn)
 {
@@ -734,6 +745,11 @@ emit_prologue(struct rv_mc *m, struct ir_func *fn)
     int pad = total - (8 + base);
     int k;
 
+    if (fn->is_interrupt) {
+        rv_mc_addbig(m, SP, SP, -RV_ISR_BYTES);
+        for (k = 0; k < RV_NISR; k++)
+            rv_mc_sw(m, rv_isr[k], SP, k * 4);
+    }
     rv_mc_addbig(m, SP, SP, -total);
     rv_mc_sw(m, RA, SP, total - 4);
     rv_mc_sw(m, FP, SP, total - 8);
@@ -784,6 +800,17 @@ static void
 emit_epilogue(struct rv_mc *m, struct ir_func *fn)
 {
     emit_epilogue_no_ret(m, fn);
+    if (fn->is_interrupt) {
+        int k;
+        /* SP is back at the ISR save block; restore the caller-saved registers
+           (after no_ret, which used t0 as scratch) and return with MRET. */
+        for (k = 0; k < RV_NISR; k++)
+            rv_mc_lw(m, rv_isr[k], SP, k * 4);
+        rv_mc_addbig(m, SP, SP, RV_ISR_BYTES);
+        /* MRET (0x30200073); the in-tree assembler has no mnemonic for it */
+        rv_mc_asm(m, "\t.word 0x30200073\t# mret");
+        return;
+    }
     rv_mc_ret(m);
 }
 
@@ -1168,12 +1195,14 @@ emit_asm_ext(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i)
         ophw[k] = pool[next++];
     }
 
-    /* 3. materialise input values into their operand registers */
+    /* 3. materialise input values into their operand registers.  A memory
+       operand's register holds the operand's ADDRESS, loaded even for an
+       output. */
     for (k = 0; k < n; k++) {
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
-        if (op->is_output && !op->is_inout)
+        if (op->is_output && !op->is_inout && !op->is_mem)
             continue;
         if (op->pin_reg) {
             if (home >= 0)
@@ -1203,8 +1232,21 @@ emit_asm_ext(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i)
             if (idx >= n)
                 die("rv: asm operand %%%d out of range", idx);
             nm = rv_abi_name[ophw[idx]];
-            while (*nm && bp + 1 < sizeof buf)
-                buf[bp++] = *nm++;
+            if (ai->ops[idx].is_mem) {
+                /* a memory operand: the register holds the address, so %N is a
+                   zero-displacement base reference 0(reg) for a load/store */
+                if (bp + 1 < sizeof buf)
+                    buf[bp++] = '0';
+                if (bp + 1 < sizeof buf)
+                    buf[bp++] = '(';
+                while (*nm && bp + 1 < sizeof buf)
+                    buf[bp++] = *nm++;
+                if (bp + 1 < sizeof buf)
+                    buf[bp++] = ')';
+            } else {
+                while (*nm && bp + 1 < sizeof buf)
+                    buf[bp++] = *nm++;
+            }
         } else {
             buf[bp++] = '%';
             if (bp + 1 < sizeof buf)
@@ -1219,6 +1261,8 @@ emit_asm_ext(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i)
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
+        if (op->is_mem)         /* written in place through its address */
+            continue;
         if (op->pin_reg) {
             if (home >= 0)
                 rv_mc_mv(m, reg[home], ophw[k]);
@@ -2235,9 +2279,15 @@ rv_select_func(struct rv_mc *m, struct ir_func *fn, int tp,
     ir_classify_f32(fn, f32fmt);
     g_f32 = f32fmt;
 
-    emit_prologue(m, fn);
+    /* A naked function carries no compiler frame: no prologue, no epilogue, no
+       implicit return.  Only its inline asm is emitted; the body is expected to
+       be entirely asm and to do its own return. */
+    if (!fn->is_naked)
+        emit_prologue(m, fn);
 
     for (i = fn->head; i; i = i->next) {
+        if (fn->is_naked && i->op != IR_ASM)
+            continue;
         if (emit_insn(m, fn, i, lbl, err, errlen) != 0) {
             g_is_i64 = NULL;
             g_f32 = NULL;
@@ -2250,9 +2300,10 @@ rv_select_func(struct rv_mc *m, struct ir_func *fn, int tp,
             last = i;
     }
 
-    if (!last || (last->op != IR_RET && last->op != IR_RETV &&
+    if (!fn->is_naked &&
+        (!last || (last->op != IR_RET && last->op != IR_RETV &&
         last->op != IR_RETV64 &&
-        last->op != IR_TAILCALL && last->op != IR_TAILCALLI))
+        last->op != IR_TAILCALL && last->op != IR_TAILCALLI)))
         emit_epilogue(m, fn);
 
     g_is_i64 = NULL;

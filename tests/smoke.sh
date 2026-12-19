@@ -1,5 +1,5 @@
 #!/bin/sh
-# smoke.sh — end-to-end smoke test using only in-tree tools
+# smoke.sh: end-to-end smoke test using only in-tree tools
 #
 # Exercises: front end -> skj-as -> skj-ld -> qemu-m68k
 # No external cross toolchain needed (no m68k-linux-gnu-*).

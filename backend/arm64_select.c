@@ -334,6 +334,14 @@ static int is_cmp32(int op) { return op >= IR_CMPEQ && op <= IR_CMPGEU; }
  * Prologue / epilogue
  ****************************************************************/
 
+/* The caller-saved registers an interrupt handler must preserve for the
+   interrupted context (x0-x18; lr and x19-x28 are already saved by the standard
+   frame).  Saved in an sp-relative block that wraps the standard frame, so the
+   frame's x29-relative geometry is untouched.  19 registers padded to a
+   16-aligned block. */
+#define A64_NISR 19
+#define A64_ISR_BYTES ((A64_NISR * 8 + 15) & ~15)
+
 static void
 prologue(struct mc64 *m, struct ir_func *fn)
 {
@@ -343,6 +351,11 @@ prologue(struct mc64 *m, struct ir_func *fn)
     int total = 16 + frame + NSAVED * 8 + fs;
     int k, mm;
 
+    if (fn->is_interrupt) {
+        mc64_addimm(m, MC64_SP, MC64_SP, -A64_ISR_BYTES);
+        for (k = 0; k < A64_NISR; k++)
+            mc64_strx(m, k, MC64_SP, k * 8);
+    }
     /* Layout from sp up: saved d-regs (fs), saved x19-x28 (NSAVED*8), frame,
        old x29, lr. */
     mc64_addimm(m, MC64_SP, MC64_SP, -total);
@@ -413,6 +426,17 @@ static void
 epilogue(struct mc64 *m, struct ir_func *fn)
 {
     epilogue_no_ret(m, fn);
+    if (fn->is_interrupt) {
+        int k;
+        /* SP is back at the ISR save block; restore the caller-saved registers
+           (after no_ret, which used x9 as scratch) and return with ERET. */
+        for (k = 0; k < A64_NISR; k++)
+            mc64_ldrx(m, k, MC64_SP, k * 8);
+        mc64_addimm(m, MC64_SP, MC64_SP, A64_ISR_BYTES);
+        /* ERET (0xd69f03e0); the in-tree assembler has no mnemonic for it */
+        mc64_asm(m, "\t.word 0xd69f03e0\t// eret");
+        return;
+    }
     mc64_ret(m);
 }
 
@@ -780,12 +804,14 @@ emit_asm_ext(struct mc64 *m, struct ir_func *fn, struct ir_insn *i)
         ophw[k] = pool[next++];
     }
 
-    /* materialise input values (home is 64-bit; use 64-bit moves/loads) */
+    /* materialise input values (home is 64-bit; use 64-bit moves/loads).  A
+       memory operand's register holds the operand's ADDRESS, loaded even for
+       an output. */
     for (k = 0; k < n; k++) {
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
-        if (op->is_output && !op->is_inout)
+        if (op->is_output && !op->is_inout && !op->is_mem)
             continue;
         if (op->pin_reg) {
             if (home >= 0)
@@ -815,8 +841,14 @@ emit_asm_ext(struct mc64 *m, struct ir_func *fn, struct ir_insn *i)
             s--;
             if (idx >= n)
                 die("arm64: asm operand %%%d out of range", idx);
-            snprintf(rn, sizeof rn, "%c%d",
-                     ai->ops[idx].size >= 8 ? 'x' : 'w', ophw[idx]);
+            if (ai->ops[idx].is_mem) {
+                /* a memory operand: the x-register holds the address, so %N is
+                   a register-indirect reference [xN] for a load/store */
+                snprintf(rn, sizeof rn, "[x%d]", ophw[idx]);
+            } else {
+                snprintf(rn, sizeof rn, "%c%d",
+                         ai->ops[idx].size >= 8 ? 'x' : 'w', ophw[idx]);
+            }
             nm = rn;
             while (*nm && bp + 1 < sizeof buf)
                 buf[bp++] = *nm++;
@@ -834,6 +866,8 @@ emit_asm_ext(struct mc64 *m, struct ir_func *fn, struct ir_insn *i)
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
+        if (op->is_mem)         /* written in place through its address */
+            continue;
         if (op->pin_reg) {
             if (home >= 0)
                 mc64_mov(m, 1, xreg[home], ophw[k]);
@@ -869,10 +903,17 @@ arm64_select_func(struct mc64 *m, struct ir_func *fn, int tp,
     for (int k = 0; k < fn->nlabels; k++)
         lbl[k] = -1;
 
-    prologue(m, fn);
+    /* A naked function carries no compiler frame: no prologue, no epilogue
+       (the per-return epilogue in the IR_RET cases is skipped with the rest of
+       the non-asm body), no implicit return.  Only its inline asm is emitted. */
+    if (!fn->is_naked)
+        prologue(m, fn);
 
     for (struct ir_insn *in = fn->head; in && rc == 0; in = in->next) {
-        int cc = cc_of(in->op);
+        int cc;
+        if (fn->is_naked && in->op != IR_ASM)
+            continue;
+        cc = cc_of(in->op);
         if (cc >= 0) {
             int c32 = is_cmp32(in->op);
             int sa = c32 ? rs(m, fn, in->a, SC0) : rsx(m, fn, in->a, SC0);

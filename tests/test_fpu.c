@@ -140,37 +140,37 @@ build_test(struct arena *a)
     f3 = new_itof(fn, i3);
     f4 = new_itof(fn, i4);
 
-    /* fadd: 10.0 + 3.0 = 13.0 → 13 */
+    /* fadd: 10.0 + 3.0 = 13.0 -> 13 */
     fadd_r = new_fbinop(fn, IR_FADD, f10, f3);
     ti = new_ftoi(fn, fadd_r);
     cmp = new_cmpeq(fn, ti, new_lic(fn, 13));
     emit_bz(fn, cmp, lfail);
 
-    /* fsub: 13.0 - 10.0 = 3.0 → 3 */
+    /* fsub: 13.0 - 10.0 = 3.0 -> 3 */
     fsub_r = new_fbinop(fn, IR_FSUB, fadd_r, f10);
     ti = new_ftoi(fn, fsub_r);
     cmp = new_cmpeq(fn, ti, i3);
     emit_bz(fn, cmp, lfail);
 
-    /* fmul: 3.0 * 4.0 = 12.0 → 12 */
+    /* fmul: 3.0 * 4.0 = 12.0 -> 12 */
     fmul_r = new_fbinop(fn, IR_FMUL, f3, f4);
     ti = new_ftoi(fn, fmul_r);
     cmp = new_cmpeq(fn, ti, new_lic(fn, 12));
     emit_bz(fn, cmp, lfail);
 
-    /* fdiv: 12.0 / 3.0 = 4.0 → 4 */
+    /* fdiv: 12.0 / 3.0 = 4.0 -> 4 */
     fdiv_r = new_fbinop(fn, IR_FDIV, fmul_r, f3);
     ti = new_ftoi(fn, fdiv_r);
     cmp = new_cmpeq(fn, ti, i4);
     emit_bz(fn, cmp, lfail);
 
-    /* fneg: -(3.0) = -3.0 → -3 */
+    /* fneg: -(3.0) = -3.0 -> -3 */
     fneg_r = new_funop(fn, IR_FNEG, f3);
     ti = new_ftoi(fn, fneg_r);
     cmp = new_cmpeq(fn, ti, new_lic(fn, -3));
     emit_bz(fn, cmp, lfail);
 
-    /* fabs: |(-3.0)| = 3.0 → 3 */
+    /* fabs: |(-3.0)| = 3.0 -> 3 */
     fabs_r = new_funop(fn, IR_FABS, fneg_r);
     ti = new_ftoi(fn, fabs_r);
     cmp = new_cmpeq(fn, ti, i3);

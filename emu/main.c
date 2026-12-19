@@ -1,4 +1,4 @@
-/* main.c : skj-run driver — run a guest ELF on an in-tree emulator */
+/* main.c : skj-run driver, run a guest ELF on an in-tree emulator */
 
 #include "elf32.h"
 #include "elf64.h"

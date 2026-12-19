@@ -109,7 +109,7 @@
     if (!moduleBytes) return;
     killWorker();
     rerunBtn.disabled = true; stopBtn.disabled = false;
-    status.textContent = "running…";
+    status.textContent = "running...";
     log("$ ./" + title, "log-info");
     worker = new Worker("run-worker.js");
     worker.onmessage = function (ev) {
@@ -177,18 +177,18 @@
     var m = ev.data;
     if (!m || m.type !== "runtab-module") return;
     title = m.title || "program";
-    document.title = title + " — skjegg run";
+    document.title = title + " - skjegg run";
     moduleBytes = m.wasm;
     run();
   });
 
   if (window.opener) {
     window.opener.postMessage({ type: "runtab-ready" }, location.origin);
-    status.textContent = "loading the program…";
+    status.textContent = "loading the program...";
   } else {
-    status.textContent = "open this from the playground's ‘Run in new tab’ button";
+    status.textContent = "open this from the playground's 'Run in new tab' button";
     log("This page runs a program compiled in the skjegg playground. Open it " +
-        "with the playground's ‘Run in new tab’ button rather than directly.",
+        "with the playground's 'Run in new tab' button rather than directly.",
         "log-info");
   }
 })();

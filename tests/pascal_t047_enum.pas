@@ -9,7 +9,7 @@ var
   d: Day;
 
 begin
-  { Enum ordinal values — enum consts are i32 }
+  { Enum ordinal values: enum consts are i32 }
   writeln(Red);
   writeln(Green);
   writeln(Blue);

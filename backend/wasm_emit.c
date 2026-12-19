@@ -2973,6 +2973,20 @@ wasm_set_output_format(const char *outpath)
 void
 target_emit(FILE *out, struct ir_program *prog)
 {
+    /* GNU alias("target") maps two symbol names to one address, which the
+       native ELF backends express with a co-located label.  The WASM object
+       model has no equivalent (functions live in a table, data at linear
+       offsets), so reject it here with a clear message rather than emit an
+       object whose alias symbols are undefined at link time. */
+    if (prog->aliases)
+        die("wasm: __attribute__((alias)) on '%s' is not supported on the WASM target",
+            prog->aliases->name);
+    /* WASM has no hardware interrupts, so an ISR frame has no meaning here;
+       reject it rather than silently emit an ordinary function. */
+    for (struct ir_func *fn = prog->funcs; fn; fn = fn->next)
+        if (fn->is_interrupt)
+            die("wasm: __attribute__((interrupt)) on '%s' is not supported on the WASM target",
+                fn->name);
     g_synth_runtime = (wasm_output_binary != WASM_FMT_OBJECT);
     collect_calls(prog);
     assign_globals(prog);

@@ -37,7 +37,7 @@ fi
 #   is nearly all one can write today).  That is a large, self-contained piece:
 #   if built, it should be build-time optional (default off) so the JIT stays
 #   lean for the common case of C that never writes asm.
-DEFAULT_EXCLUDE="cc_t077_inline_asm"
+DEFAULT_EXCLUDE="cc_t077_inline_asm cc_t120_naked cc_t121_asm_constraints cc_t124_alias cc_t125_asm_mem cc_t126_interrupt"
 #   _Float16 (IR_FLH / IR_FSH): deliberately deferred.  The encoding work is
 #   small (bind the half.c softfloat helpers as imports, like __va_arg), but
 #   there are several common 16-bit float formats (IEEE binary16, bfloat16),

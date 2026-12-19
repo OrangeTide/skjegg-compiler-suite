@@ -4550,7 +4550,7 @@ lower_call(struct node *n)
                                             : "__pascal_ffilesize", &fa, 1);
     }
 
-    /* eof(f) / eof — end of a file, or of the standard input */
+    /* eof(f) / eof: end of a file, or of the standard input */
     if (strcmp(name, "eof") == 0) {
         if (is_file_lvalue(n->b)) {
             int fa = lower_lvalue_addr(n->b);
@@ -4566,8 +4566,8 @@ lower_call(struct node *n)
         return emit_call_ret("__pascal_eoln", NULL, 0);
     }
 
-    /* seekeof(f) / seekeof — skip whitespace, then test end of input.
-       seekeoln(f) / seekeoln — skip spaces and tabs, then test end of line. */
+    /* seekeof(f) / seekeof: skip whitespace, then test end of input.
+       seekeoln(f) / seekeoln: skip spaces and tabs, then test end of line. */
     if (strcmp(name, "seekeof") == 0) {
         if (is_file_lvalue(n->b)) {
             int fa = lower_lvalue_addr(n->b);
@@ -4583,7 +4583,7 @@ lower_call(struct node *n)
         return emit_call_ret("__pascal_seekeoln", NULL, 0);
     }
 
-    /* str(value, s) — integer to string */
+    /* str(value, s): integer to string */
     if (strcmp(name, "str") == 0) {
         struct node *val_node, *dst_node;
         int v, p;
@@ -4616,14 +4616,14 @@ lower_call(struct node *n)
         return 0;
     }
 
-    /* ord — identity on integers */
+    /* ord: identity on integers */
     if (strcmp(name, "ord") == 0) {
         if (!n->b)
             die("lower:%d: ord requires argument", n->line);
         return lower_expr(n->b);
     }
 
-    /* integer(x) / longint(x) — truncate to a 32-bit integer */
+    /* integer(x) / longint(x): truncate to a 32-bit integer */
     if (strcmp(name, "integer") == 0 || strcmp(name, "longint") == 0 ||
         strcmp(name, "cardinal") == 0 || strcmp(name, "longword") == 0) {
         if (!n->b)
@@ -4631,7 +4631,7 @@ lower_call(struct node *n)
         return to_i32(lower_expr(n->b));
     }
 
-    /* int64(x) / qword(x) — sign-extend to a 64-bit integer */
+    /* int64(x) / qword(x): sign-extend to a 64-bit integer */
     if (strcmp(name, "int64") == 0 || strcmp(name, "qword") == 0 ||
         strcmp(name, "uint64") == 0) {
         if (!n->b)
@@ -4639,7 +4639,7 @@ lower_call(struct node *n)
         return to_i64(lower_expr(n->b));
     }
 
-    /* real(x) / double(x) / single(x) — convert to a floating-point value */
+    /* real(x) / double(x) / single(x): convert to a floating-point value */
     if (strcmp(name, "real") == 0 || strcmp(name, "double") == 0 ||
         strcmp(name, "single") == 0 || strcmp(name, "float") == 0) {
         if (!n->b)
@@ -4648,14 +4648,14 @@ lower_call(struct node *n)
                         strcmp(name, "single") == 0 ? FWIDTH_F32 : 0);
     }
 
-    /* trunc(x) — real to integer, toward zero */
+    /* trunc(x): real to integer, toward zero */
     if (strcmp(name, "trunc") == 0) {
         if (!n->b)
             die("lower:%d: trunc requires argument", n->line);
         return float_to_int(to_float(lower_expr(n->b), 0));
     }
 
-    /* round(x) — real to nearest integer */
+    /* round(x): real to nearest integer */
     if (strcmp(name, "round") == 0) {
         int fa[1];
         if (!n->b)
@@ -4664,14 +4664,14 @@ lower_call(struct node *n)
         return emit_call_ret("__pascal_round", fa, 1);
     }
 
-    /* int(x) — integer part of a real, as a real */
+    /* int(x): integer part of a real, as a real */
     if (strcmp(name, "int") == 0) {
         if (!n->b)
             die("lower:%d: int requires argument", n->line);
         return to_float(float_to_int(to_float(lower_expr(n->b), 0)), 0);
     }
 
-    /* sqrt(x) — real square root */
+    /* sqrt(x): real square root */
     if (strcmp(name, "sqrt") == 0) {
         int fa[1];
         if (!n->b)
@@ -4714,7 +4714,7 @@ lower_call(struct node *n)
         return 0;
     }
 
-    /* chr(x), char(x), byte(x) — mask to 8 bits */
+    /* chr(x), char(x), byte(x): mask to 8 bits */
     if (strcmp(name, "chr") == 0 ||
         strcmp(name, "char") == 0 || strcmp(name, "byte") == 0) {
         int val, cmask;
@@ -4729,7 +4729,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* word(x) — mask to 16 bits */
+    /* word(x): mask to 16 bits */
     if (strcmp(name, "word") == 0) {
         int val, cmask;
         if (!n->b)
@@ -4743,7 +4743,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* abs(x) — branchless: mask=x>>(w-1), (x^mask)-mask */
+    /* abs(x), branchless: mask=x>>(w-1), (x^mask)-mask */
     if (strcmp(name, "abs") == 0) {
         int val, c31, mask, xored;
         if (!n->b)
@@ -4788,7 +4788,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* odd(x) — x AND 1 */
+    /* odd(x): x AND 1 */
     if (strcmp(name, "odd") == 0) {
         int val, c1;
         if (!n->b)
@@ -4802,7 +4802,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* succ(x) — x + 1 */
+    /* succ(x): x + 1 */
     if (strcmp(name, "succ") == 0) {
         int val, c1;
         if (!n->b)
@@ -4816,7 +4816,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* pred(x) — x - 1 */
+    /* pred(x): x - 1 */
     if (strcmp(name, "pred") == 0) {
         int val, c1;
         if (!n->b)
@@ -4830,7 +4830,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* length(s) — string length */
+    /* length(s): string length */
     if (strcmp(name, "length") == 0) {
         const char *tn;
         if (!n->b)
@@ -4928,7 +4928,7 @@ lower_call(struct node *n)
         return 0;
     }
 
-    /* copy(s, index, count) — substring */
+    /* copy(s, index, count): substring */
     if (strcmp(name, "copy") == 0) {
         struct node *a1, *a2, *a3;
         int cargs[3];
@@ -4943,7 +4943,7 @@ lower_call(struct node *n)
         return emit_str_new_call("__pascal_str_copy", cargs, 3);
     }
 
-    /* pos(substr, str) — find substring position */
+    /* pos(substr, str): find substring position */
     if (strcmp(name, "pos") == 0) {
         int pargs[2];
         if (!n->b || !n->b->next)
@@ -4953,7 +4953,7 @@ lower_call(struct node *n)
         return emit_call_ret("__pascal_str_pos", pargs, 2);
     }
 
-    /* delete(s, index, count) — remove characters, rebinding s */
+    /* delete(s, index, count): remove characters, rebinding s */
     if (strcmp(name, "delete") == 0) {
         struct node *a1, *a2, *a3;
         int dargs[3], p;
@@ -4975,7 +4975,7 @@ lower_call(struct node *n)
         return 0;
     }
 
-    /* insert(source, dest, index) — insert string, rebinding dest */
+    /* insert(source, dest, index): insert string, rebinding dest */
     if (strcmp(name, "insert") == 0) {
         struct node *src_node, *dst_node, *idx_node;
         int iargs[3], p;
@@ -5000,7 +5000,7 @@ lower_call(struct node *n)
         return 0;
     }
 
-    /* concat(s1, s2, ...) — concatenate multiple strings */
+    /* concat(s1, s2, ...): concatenate multiple strings */
     if (strcmp(name, "concat") == 0) {
         struct node *a;
         int prev;
@@ -5021,7 +5021,7 @@ lower_call(struct node *n)
         return prev;
     }
 
-    /* sqr(x) — x * x */
+    /* sqr(x): x * x */
     if (strcmp(name, "sqr") == 0) {
         int val;
         if (!n->b)
@@ -5034,7 +5034,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* lo(x) — x AND $FF */
+    /* lo(x): x AND $FF */
     if (strcmp(name, "lo") == 0) {
         int val, cff;
         if (!n->b)
@@ -5048,7 +5048,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* hi(x) — (x SHR 8) AND $FF */
+    /* hi(x): (x SHR 8) AND $FF */
     if (strcmp(name, "hi") == 0) {
         int val, c8, shifted, cff;
         if (!n->b)
@@ -5068,7 +5068,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* swap(w) — exchange high and low bytes of a word */
+    /* swap(w): exchange high and low bytes of a word */
     if (strcmp(name, "swap") == 0) {
         int val, c8, cff, lo, hi, shifted;
         if (!n->b)
@@ -5103,7 +5103,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* upcase(ch) — lowercase to uppercase */
+    /* upcase(ch): lowercase to uppercase */
     if (strcmp(name, "upcase") == 0) {
         int val, ca, cz, c32, cmp_lo, cmp_hi, both, upper;
         int lskip, result_slot;
@@ -5149,7 +5149,7 @@ lower_call(struct node *n)
         return ins->dst;
     }
 
-    /* lowercase(ch) — uppercase to lowercase */
+    /* lowercase(ch): uppercase to lowercase */
     if (strcmp(name, "lowercase") == 0) {
         int val, ca, cz, c32, cmp_lo, cmp_hi, both, low;
         int lskip, result_slot;

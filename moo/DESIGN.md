@@ -62,21 +62,21 @@ absolute; others are relative to the executing verb's zone context.
 
 ## Property Access and Verb Calls
 
-    // property access — compiles to __moo_prop_get / __moo_prop_set
+    // property access: compiles to __moo_prop_get / __moo_prop_set
     var name: str = thing.name;
     thing.description = "A wooden cross.";
 
-    // verb call — colon syntax, compiles to __moo_verb_call
+    // verb call: colon syntax, compiles to __moo_verb_call
     player:tell("You see a cross.");
     thing:move_to(player);
 
-    // built-in function call — parentheses
+    // built-in function call: parentheses
     var n: int = length(name);
     var s: str = tostr(42);
 
 ## Verb Definitions
 
-Verbs are the unit of execution. Always void — no return values.
+Verbs are the unit of execution. Always void, no return values.
 Each verb receives typed parameters from the host's command dispatcher:
 
     verb look(this: obj, player: obj)
@@ -97,7 +97,7 @@ Each verb receives typed parameters from the host's command dispatcher:
     endverb
 
 A source file compiles to one executable containing multiple verbs. The
-host invokes verbs by name. Verb calls are fire-and-forget — no return
+host invokes verbs by name. Verb calls are fire-and-forget, no return
 value scheduling needed between verb tasks.
 
 ## Error Handling: defer/panic/recover
@@ -124,13 +124,13 @@ Follows Go's model, simplified for MUD scripting:
         // ... normal code ...
     endverb
 
-- `defer { ... }` — schedule block to run on verb return (LIFO order)
-- `panic(err)` — abort, run deferred blocks, report to host if uncaught
-- `recover()` — inside defer, catches panic value and resumes normal return
+- `defer { ... }`: schedule block to run on verb return (LIFO order)
+- `panic(err)`: abort, run deferred blocks, report to host if uncaught
+- `recover()`: inside defer, catches panic value and resumes normal return
 
 Most verbs never use recover. Unhandled panics propagate to the host which
 reports the error to the player. Arena allocation means defer is rarely
-needed for cleanup — it's for non-memory resources (cache pins, dirty
+needed for cleanup. It's for non-memory resources (cache pins, dirty
 flags, etc).
 
 ## Error Codes
@@ -335,7 +335,7 @@ parameters and return values.
 
 ## Host Glue Interface
 
-The integration seam — direct `__moo_*` function calls that the host
+The integration seam, direct `__moo_*` function calls that the host
 provides at link time:
 
 ```c
@@ -388,7 +388,7 @@ void        __moo_verb_call(const char *obj, struct moo_str *verb,
 value with type tag and payload).
 
 Path resolution is not part of the glue interface. The host resolves
-object paths before invoking verbs — by the time a verb runs, `this`
+object paths before invoking verbs. By the time a verb runs, `this`
 and all object arguments are already resolved handles. Zone context
 is implicit in the host's invocation state.
 
@@ -741,14 +741,14 @@ Two mechanisms, different purposes:
 
 `///` is a trace comment. When tracing is enabled, the text after `///`
 is emitted as a raw string to debug output. When tracing is disabled,
-the lexer discards it as a regular comment. No expression evaluation —
+the lexer discards it as a regular comment. No expression evaluation,
 just static text.
 
     /// verb look fired
     /// checking exits for this room
     /// about to move player
 
-Syntax highlighters treat `///` as a comment variant — existing editor
+Syntax highlighters treat `///` as a comment variant. Existing editor
 support for `//` comments extends naturally. The distinction between
 "real" comments (`//`) and trace comments (`///`) is visible at a glance.
 
@@ -768,7 +768,7 @@ For computed debug messages with variable interpolation:
 | qemu-m68k           | `write(STDERR_FILENO, data, len)`            |
 | Bytecode VM         | host callback to stderr or log sink          |
 
-`///` comments are cheap — the string literal is baked into the
+`///` comments are cheap: the string literal is baked into the
 binary's rodata and written directly. `trace` statements with
 concatenation allocate a flat buffer from the arena.
 
@@ -1034,7 +1034,7 @@ what programmers from other languages expect.
 ## Example: Complete Verb File
 
 ```
-// room_verbs.moo — verbs for generic room prototype
+// room_verbs.moo: verbs for generic room prototype
 
 verb look(this: obj, player: obj)
     player:tell(this.name);

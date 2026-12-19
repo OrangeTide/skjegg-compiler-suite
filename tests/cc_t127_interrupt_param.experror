@@ -1,0 +1,2 @@
+# the interrupt handler declares a parameter, which is not modelled
+interrupt)) handler must take no parameters

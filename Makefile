@@ -528,7 +528,8 @@ check-libc-wasm: build/skj-cc-wasm build/skj-ld-wasm | build
 ##     is cc_t081, which passes.
 ## Skips cleanly when wasmtime is absent.
 CC_WASM_EXCLUDE := cc_t008_dowhile cc_t056_longlong cc_t058_const_expr_array \
-    cc_t059_float16 cc_t077_inline_asm cc_t111_computed_goto cc_t071_varargs
+    cc_t059_float16 cc_t077_inline_asm cc_t111_computed_goto cc_t071_varargs \
+    cc_t120_naked cc_t121_asm_constraints cc_t124_alias cc_t125_asm_mem cc_t126_interrupt
 PHONY += check-cc-wasm
 check-cc-wasm: build/skj-cc-wasm build/skj-ld-wasm | build
 	@CCBIN="$(CURDIR)/build/skj-cc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
@@ -2912,7 +2913,7 @@ build/skj-jit-arm64: $(JIT_SRC_A64) cc/cc.h jit/jit_common.h jit/jit_arena.h jit
 PHONY += check-jit-arm64
 check-jit-arm64: build/skj-jit-arm64
 	@JIT="$(CURDIR)/build/skj-jit-arm64" RUNNER="$(A64_RUN)" \
-	 EXCLUDE="cc_t077_inline_asm" sh tests/run-jit-tests.sh
+	 EXCLUDE="cc_t077_inline_asm cc_t120_naked cc_t121_asm_constraints cc_t124_alias cc_t125_asm_mem cc_t126_interrupt" sh tests/run-jit-tests.sh
 
 ## test-jit-arm64-high: prove the arm64 C JIT is high-address-safe.  Run the
 ## self-checking varargs+pointer test through skj-jit-arm64 (under qemu-aarch64)
@@ -2976,7 +2977,7 @@ build/skj-jit-rv: $(JIT_SRC_RV) cc/cc.h jit/jit_common.h jit/jit_arena.h jit/jit
 PHONY += check-jit-rv
 check-jit-rv: build/skj-jit-rv
 	@JIT="$(CURDIR)/build/skj-jit-rv" RUNNER="$(QEMU_RV)" \
-	 EXCLUDE="$(RV_EXCLUDE) cc_t077_inline_asm" sh tests/run-jit-tests.sh
+	 EXCLUDE="$(RV_EXCLUDE) cc_t077_inline_asm cc_t120_naked cc_t121_asm_constraints cc_t124_alias cc_t125_asm_mem cc_t126_interrupt" sh tests/run-jit-tests.sh
 
 ## Disassembly-legality sweep of the RV32 byte sink, the counterpart of
 ## check-jit-arm64-disasm: JIT each cc test, dump its code region, and confirm
@@ -2989,7 +2990,7 @@ check-jit-rv-disasm: build/skj-jit-rv
 	@JIT="$(CURDIR)/build/skj-jit-rv" RUNNER="$(QEMU_RV)" \
 	 OBJDUMP="riscv64-linux-gnu-objdump" MARCH="riscv:rv32" \
 	 BIN="$(CURDIR)/build/jitdis-rv.bin" \
-	 EXCLUDE="$(RV_EXCLUDE) cc_t077_inline_asm" sh tests/run-jit-disasm.sh
+	 EXCLUDE="$(RV_EXCLUDE) cc_t077_inline_asm cc_t120_naked cc_t121_asm_constraints cc_t124_alias cc_t125_asm_mem cc_t126_interrupt" sh tests/run-jit-disasm.sh
 
 
 # skj-cc-mips and skj-cc-mips-sf are built by the build/skj-cc-%: pattern rule

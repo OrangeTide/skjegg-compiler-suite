@@ -323,7 +323,7 @@ lower_cmp(val_t args, int ir_cmp_op)
     return bool_from_cmp(tcmp);
 }
 
-/* (if test then [else]) — with shortcut for comparison tests */
+/* (if test then [else]): with shortcut for comparison tests */
 static int
 lower_if(val_t args, int tail)
 {
@@ -2397,7 +2397,7 @@ scm_lower(struct arena *a, struct gc_heap *h, val_t program)
         }
     }
 
-    /* Pass 3: generate main — init globals, eval top-level exprs,
+    /* Pass 3: generate main: init globals, eval top-level exprs,
      * untag last result for exit code */
     {
         struct ir_func *fn;

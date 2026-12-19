@@ -199,7 +199,7 @@ Initializers use one of two forms, matching `ir_global`:
 - A string blob:
 
   ```
-  .string "….escaped…"
+  .string "....escaped..."
   ```
 
   sets `init_string`/`init_strlen`. Bytes are written with C-style escapes
@@ -235,12 +235,12 @@ One entry per `ir_func`, from `.func` to `.endfunc`.
 
 ```
 .func <name> [local] [from <unit>] [variadic] params <np> slots <ns> temps <nt> labels <nl>
-    .slotsize <s0> <s1> … <s(ns-1)>
-    .paramclass <c0> … <c(np-1)>        ; 0 = int/pointer, 1 = float
+    .slotsize <s0> <s1> ... <s(ns-1)>
+    .paramclass <c0> ... <c(np-1)>        ; 0 = int/pointer, 1 = float
     ; optional psABI hints, omitted unless struct-by-value is in play:
-    .paramneb  <…>                      ; register slots per param
-    .paramcls  <…>                      ; class of each register slot
-    .paramfw   <…>                      ; single-precision flag per param
+    .paramneb  <...>                      ; register slots per param
+    .paramcls  <...>                      ; class of each register slot
+    .paramfw   <...>                      ; single-precision flag per param
     .retneb    <n>
     .retcls    <c0> <c1> <c2> <c3>
     <instruction lines>
@@ -304,7 +304,7 @@ front end emits only what the language needs. The emitted opcodes:
 - `real` (f64): `FADD FSUB FMUL FDIV FNEG FABS FCMPEQ FCMPLT FCMPLE ITOF FTOI`
   and the f64 loads, stores, args, and returns (`FLS FLD FSS FSD FLDL FSTL FRETV
   FCALL FCALLI`)
-- 64-bit (`*64`): the `LIC64`/`ADD64`/… family, used for `set` values (an i64
+- 64-bit (`*64`): the `LIC64`/`ADD64`/... family, used for `set` values (an i64
   bitmask) and any i64 temp
 
 The front end lowers the whole language, so the memory, real, 64-bit, and

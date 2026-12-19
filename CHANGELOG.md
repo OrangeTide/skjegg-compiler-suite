@@ -6,6 +6,54 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.77.0
+
+The C compiler gains the GNU `__attribute__` extensions a kernel-style source
+leans on. `__attribute__((...))` is now parsed wherever GCC accepts it instead
+of being dropped in the lexer, and the compiler acts on `section`, `naked`,
+`packed`, `weak`, `alias`, and `interrupt`. Extended inline asm grows memory
+operand constraints. Every one of these works on all five native backends
+(ColdFire, RISC-V, MIPS, x86-64, and AArch64).
+
+#### Added
+- `__attribute__((section("name")))` places a function or a global variable in
+  the named section. The in-tree assemblers emit the section directive, so the
+  placement survives to the object file.
+- `__attribute__((naked))` emits a function body with no prologue or epilogue,
+  for a trampoline or an entry stub written entirely in inline asm.
+- `__attribute__((packed))` on a `struct` or `union` removes inter-field
+  padding, in both the leading and trailing attribute positions.
+- `__attribute__((weak))` on a function or a global emits a weak symbol that a
+  strong definition in another object overrides at link time.
+- `__attribute__((alias("target")))` makes the declared symbol a second name
+  for a definition in the same translation unit, emitted as a co-located label
+  since the in-tree assemblers do not honor a `.set` symbol assignment.
+- `__attribute__((interrupt))` generates an interrupt-handler frame: on top of
+  the usual callee-saved frame the backend saves every caller-saved integer
+  register the interrupted context owns and returns with the architecture's
+  interrupt-return instruction (`iretq`, `mret`, `eret`, or `rte`), emitted as
+  its raw encoding since the assemblers have no mnemonic for these privileged
+  forms. A handler takes no parameters; a declared parameter is a compile error.
+- Memory operand constraints (`m`, `o`, `V`) in extended inline asm. The
+  operand's address goes in a register and the template's `%N` expands to a
+  register-indirect reference, so the asm reads and writes memory directly.
+
+#### Changed
+- `visibility`, `always_inline`, `noinline`, and `gnu_inline` are recognized and
+  accepted without effect and without a warning, since a static-only link gives
+  symbol visibility no effect on the binary and the compiler has no inliner. Any
+  other unknown attribute is still accepted with a one-line warning the first
+  time its name is seen.
+- Replaced the non-keyboard glyphs in comments and documentation with their
+  keyboard equivalents: em dashes become a colon, a comma, or a sentence break
+  by context; Unicode ellipses, curly quotes, and the plus-minus and inequality
+  signs are spelled out. The box-drawing diagrams and completion markers stay.
+- The manual landing page lists Kobold among the playground languages.
+
+#### Fixed
+- Corrected the spelling of the Norwegian idiom in the README's name note and
+  added that note to the manual landing page.
+
 ### 0.76.1
 
 A packaging fix for the browser playground. The 0.76.0 build worked

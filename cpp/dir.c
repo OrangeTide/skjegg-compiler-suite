@@ -252,7 +252,7 @@ handle_include(struct cpp *p, const char *line)
             name[i++] = *s++;
         name[i] = '\0';
     } else {
-        /* macro-expanded include — expand once and retry. macro_expand fully
+        /* macro-expanded include: expand once and retry. macro_expand fully
            expands the token stream, so if the result is still not a <...> or
            "..." form it is a malformed include, not something to expand again:
            recursing unconditionally here spins forever on input like

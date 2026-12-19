@@ -25,7 +25,7 @@ whole ABI:
 - **Guest-internal calls** (Kobold routine to Kobold routine) use the **native
   calling convention of the target**: the platform psABI on x86-64 (System V),
   AArch64 (AAPCS64), and RISC-V RV32 (ILP32), and the toolkit stack convention on
-  ColdFire. On x86-64 that is integer/handle args in `rdi, rsi, …`, `real` in
+  ColdFire. On x86-64 that is integer/handle args in `rdi, rsi, ...`, `real` in
   `xmm0..7`, results in `rax`/`xmm0`, which is what `regalloc_x86` and the JIT emit.
   The per-target registers are tabulated under "The guest-internal convention across
   backends" below.
@@ -134,7 +134,7 @@ Every Kobold value has a fixed machine width. There are no runtime type tags.
 | `real`                                   | 64-bit IEEE 754 (`f64`)         |
 | handle (any interface type, `string`)    | pointer-width id (`u32`/`u64`), `0` = `nil` |
 | `process`                                | pointer-width id (`u32`/`u64`)  |
-| small `set` (≤ 64 elements)              | a 64-bit word (`i64`)           |
+| small `set` (<= 64 elements)              | a 64-bit word (`i64`)           |
 | large `set`, `array`, `record`           | address of the value (by ref)   |
 
 `boolean` is 0/1; `char` is a byte in a 32-bit word. Structured values (arrays,

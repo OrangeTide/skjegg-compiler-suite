@@ -1,4 +1,4 @@
-/* as.h : ColdFire/m68k assembler — shared types */
+/* as.h : ColdFire/m68k assembler, shared types */
 
 #ifndef AS_H
 #define AS_H

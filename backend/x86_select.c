@@ -410,6 +410,15 @@ marshal(struct mc *m, struct ir_func *fn, struct frame *fr,
  * Function emit
  ****************************************************************/
 
+/* The caller-saved integer registers an interrupt handler must preserve for the
+   interrupted context, on top of the callee-saved frame the prologue already
+   builds.  Nine registers (odd), so the frame adds an 8-byte pad to keep RSP
+   16-aligned for any call the body makes. */
+static const int isr_saved[] = {
+    MC_RAX, MC_RCX, MC_RDX, MC_RSI, MC_RDI, MC_R8, MC_R9, MC_R10, MC_R11,
+};
+#define NISR ((int)(sizeof isr_saved / sizeof isr_saved[0]))
+
 static void
 prologue(struct mc *m, struct ir_func *fn, struct frame *fr)
 {
@@ -420,6 +429,12 @@ prologue(struct mc *m, struct ir_func *fn, struct frame *fr)
     mc_push_r(m, MC_R13);
     mc_push_r(m, MC_R14);
     mc_push_r(m, MC_R15);
+    if (fn->is_interrupt) {
+        int k;
+        for (k = 0; k < NISR; k++)
+            mc_push_r(m, isr_saved[k]);
+        mc_sub_ri32(m, MC_RSP, 8);      /* pad: odd push count -> 16-align */
+    }
     if (fr->size)
         mc_sub_ri32(m, MC_RSP, fr->size);
     /* Spill each incoming parameter into its slot (slots 0..nparams-1 are the
@@ -493,17 +508,27 @@ prologue(struct mc *m, struct ir_func *fn, struct frame *fr)
 }
 
 static void
-epilogue(struct mc *m, struct frame *fr)
+epilogue(struct mc *m, struct ir_func *fn, struct frame *fr)
 {
     if (fr->size)
         mc_add_ri32(m, MC_RSP, fr->size);
+    if (fn->is_interrupt) {
+        int k;
+        mc_add_ri32(m, MC_RSP, 8);      /* drop the alignment pad */
+        for (k = NISR - 1; k >= 0; k--)
+            mc_pop_r(m, isr_saved[k]);
+    }
     mc_pop_r(m, MC_R15);
     mc_pop_r(m, MC_R14);
     mc_pop_r(m, MC_R13);
     mc_pop_r(m, MC_R12);
     mc_pop_r(m, MC_RBX);
     mc_pop_r(m, MC_RBP);
-    mc_ret(m);
+    if (fn->is_interrupt)
+        /* IRETQ (REX.W + 0xCF); the in-tree assembler has no mnemonic for it */
+        mc_asm(m, ".byte 0x48, 0xcf\t# iretq");
+    else
+        mc_ret(m);
 }
 
 /* Map an IR label number to its mc label id, allocating one on first use. */
@@ -711,12 +736,14 @@ emit_asm_ext(struct mc *m, struct ir_func *fn, struct frame *fr,
         ophw[k] = pool[next++];
     }
 
-    /* materialise input values (the home is 64-bit, so moves are 64-bit) */
+    /* materialise input values (the home is 64-bit, so moves are 64-bit).  A
+       memory operand's register holds the operand's ADDRESS, which must be
+       loaded even for an output. */
     for (k = 0; k < n; k++) {
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
-        if (op->is_output && !op->is_inout)
+        if (op->is_output && !op->is_inout && !op->is_mem)
             continue;
         if (forced[k] >= 0) {
             if (home >= 0)
@@ -747,10 +774,23 @@ emit_asm_ext(struct mc *m, struct ir_func *fn, struct frame *fr,
                 die("x86: asm operand %%%d out of range", idx);
             /* the mc_text sink emits GNU intel syntax, so a register name
                carries no % prefix (the template is Intel too) */
-            nm = ai->ops[idx].size >= 8 ? x86_reg64[ophw[idx]]
-                                        : x86_reg32[ophw[idx]];
-            while (*nm && bp + 1 < sizeof buf)
-                buf[bp++] = *nm++;
+            if (ai->ops[idx].is_mem) {
+                /* a memory operand: the register holds the address, so %N is a
+                   register-indirect reference [reg].  The instruction's own
+                   size keyword (e.g. "dword ptr %0") picks the access width. */
+                nm = x86_reg64[ophw[idx]];
+                if (bp + 1 < sizeof buf)
+                    buf[bp++] = '[';
+                while (*nm && bp + 1 < sizeof buf)
+                    buf[bp++] = *nm++;
+                if (bp + 1 < sizeof buf)
+                    buf[bp++] = ']';
+            } else {
+                nm = ai->ops[idx].size >= 8 ? x86_reg64[ophw[idx]]
+                                            : x86_reg32[ophw[idx]];
+                while (*nm && bp + 1 < sizeof buf)
+                    buf[bp++] = *nm++;
+            }
         } else {
             buf[bp++] = '%';
             if (bp + 1 < sizeof buf)
@@ -765,6 +805,8 @@ emit_asm_ext(struct mc *m, struct ir_func *fn, struct frame *fr,
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
+        if (op->is_mem)         /* written in place through its address */
+            continue;
         if (forced[k] >= 0) {
             if (home >= 0)
                 mc_mov_rr(m, intreg[home], ophw[k]);
@@ -838,10 +880,17 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
     for (int k = 0; k < fn->nlabels; k++)
         lbl[k] = -1;
 
-    prologue(m, fn, &fr);
+    /* A naked function carries no compiler frame: no prologue, no epilogue
+       (the per-return epilogue in the IR_RET cases is skipped with the rest of
+       the non-asm body), no implicit return.  Only its inline asm is emitted. */
+    if (!fn->is_naked)
+        prologue(m, fn, &fr);
 
     for (struct ir_insn *in = fn->head; in && rc == 0; in = in->next) {
-        int cc = cc_of(in->op);
+        int cc;
+        if (fn->is_naked && in->op != IR_ASM)
+            continue;
+        cc = cc_of(in->op);
         if (cc >= 0) {
             int sa = rs(m, fn, &fr, in->a, SC0);
             int sb = rs(m, fn, &fr, in->b, SC1);
@@ -1569,7 +1618,7 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             matf(m, fn, &fr, in->a, MC_XMM0);
             if (in->imm == FWIDTH_F32 && !src_is_f32(in->a))
                 mc_cvtsd2ss_rr(m, MC_XMM0, MC_XMM0);
-            epilogue(m, &fr);
+            epilogue(m, fn, &fr);
             break;
         case IR_VA_START: {
             /* fill the va_list at [temp a] from the named-param counts and the
@@ -1615,11 +1664,11 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             break;
         }
         case IR_RET:
-            epilogue(m, &fr);
+            epilogue(m, fn, &fr);
             break;
         case IR_RETV: case IR_RETV64:
             mat(m, fn, &fr, in->a, MC_RAX);
-            epilogue(m, &fr);
+            epilogue(m, fn, &fr);
             break;
         case IR_RETV2:
             /* failable return (see ir.h): the value in RAX, the error in RDX.
@@ -1627,7 +1676,7 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
                second cannot clobber the value. */
             mat(m, fn, &fr, in->a, MC_RAX);
             mat(m, fn, &fr, in->b, MC_RDX);
-            epilogue(m, &fr);
+            epilogue(m, fn, &fr);
             break;
         case IR_RETV_AGG: {
             /* pack the struct at [temp a] into the return registers: each
@@ -1645,7 +1694,7 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
                 else
                     mc_load64(m, iret[iidx++], SC1, 8 * j);
             }
-            epilogue(m, &fr);
+            epilogue(m, fn, &fr);
             break;
         }
         case IR_CMP64EQ: case IR_CMP64NE:

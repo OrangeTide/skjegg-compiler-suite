@@ -67,10 +67,10 @@ Syntax: Optional sign, digits, decimal point, and/or scientific notation (E or e
 Arbitrary-length ASCII character sequences enclosed in double quotes
 
 Special characters use backslash escaping:
-- `\"` — literal double quote
-- `\\` — literal backslash
-- `\n` — newline
-- `\t` — tab
+- `\"`: literal double quote
+- `\\`: literal backslash
+- `\n`: newline
+- `\t`: tab
 - Other sequences: `\0` to `\377` for octal character codes
 
 ```moo
@@ -88,9 +88,9 @@ Object references use hash mark followed by integer
 ```moo
 #495
 #0          /* System object */
-#-1         /* $nothing — special value */
-#-2         /* $ambiguous_match — special value */
-#-3         /* $failed_match — special value */
+#-1         /* $nothing: special value */
+#-2         /* $ambiguous_match: special value */
+#-3         /* $failed_match: special value */
 ```
 
 ### Error Values
@@ -147,28 +147,28 @@ Variables are local to verbs and scoped for the duration of verb execution. They
 Always available within verb execution context:
 
 **Type codes** (used with typeof()):
-- `INT` — integer type
-- `FLOAT` — floating-point type
-- `STR` — string type
-- `LIST` — list type
-- `OBJ` — object type
-- `ERR` — error value type
-- `NUM` — numeric type (INT or FLOAT)
+- `INT`: integer type
+- `FLOAT`: floating-point type
+- `STR`: string type
+- `LIST`: list type
+- `OBJ`: object type
+- `ERR`: error value type
+- `NUM`: numeric type (INT or FLOAT)
 
 **Command context**:
-- `player` — the player who typed the command starting the task
-- `this` — the object containing the currently executing verb
-- `caller` — the object that called the current verb
-- `verb` — the name of the currently executing verb
-- `args` — list of arguments passed to the verb
-- `argstr` — the original command string
+- `player`: the player who typed the command starting the task
+- `this`: the object containing the currently executing verb
+- `caller`: the object that called the current verb
+- `verb`: the name of the currently executing verb
+- `args`: list of arguments passed to the verb
+- `argstr`: the original command string
 
 **Object parsing** (from command input):
-- `dobj` — direct object (as parsed by system)
-- `dobjstr` — direct object string (user input)
-- `prepstr` — preposition between dobj and iobj
-- `iobj` — indirect object (as parsed by system)
-- `iobjstr` — indirect object string (user input)
+- `dobj`: direct object (as parsed by system)
+- `dobjstr`: direct object string (user input)
+- `prepstr`: preposition between dobj and iobj
+- `iobj`: indirect object (as parsed by system)
+- `iobjstr`: indirect object string (user input)
 
 ### Assignment Expression
 
@@ -190,15 +190,15 @@ a = b = c = 0       /* chained assignment: evaluates right-to-left */
 ### Arithmetic Operators
 
 Binary operators:
-- `+` — addition (or string/list concatenation)
-- `-` — subtraction
-- `*` — multiplication
-- `/` — division (integer truncation for integers)
-- `%` — modulo (remainder)
-- `^` — exponentiation
+- `+`: addition (or string/list concatenation)
+- `-`: subtraction
+- `*`: multiplication
+- `/`: division (integer truncation for integers)
+- `%`: modulo (remainder)
+- `^`: exponentiation
 
 Unary operator:
-- `-expression` — negation
+- `-expression`: negation
 
 Type rules:
 - Integer and floating-point types cannot be mixed in a single operation
@@ -220,14 +220,14 @@ Type rules:
 ### Comparison Operators
 
 Equality operators:
-- `==` — equal (case-insensitive for strings)
-- `!=` — not equal
+- `==`: equal (case-insensitive for strings)
+- `!=`: not equal
 
 Ordering operators (raise E_TYPE for mixed types or lists):
-- `<` — less than
-- `<=` — less than or equal
-- `>` — greater than
-- `>=` — greater than or equal
+- `<`: less than
+- `<=`: less than or equal
+- `>`: greater than
+- `>=`: greater than or equal
 
 Special rules:
 - Strings compared case-insensitively by default
@@ -246,13 +246,13 @@ strcmp("A", "a")    /* negative (case-sensitive) */
 ### Logical Operators
 
 Negation:
-- `! expression` — returns 1 if expression is false, 0 if true
+- `! expression`: returns 1 if expression is false, 0 if true
 
 AND operator (short-circuit evaluation):
-- `expression-1 && expression-2` — returns expression-2 if expression-1 is true; otherwise 0
+- `expression-1 && expression-2`: returns expression-2 if expression-1 is true; otherwise 0
 
 OR operator (short-circuit evaluation):
-- `expression-1 || expression-2` — returns expression-1 if it is true; otherwise expression-2
+- `expression-1 || expression-2`: returns expression-1 if it is true; otherwise expression-2
 
 ```moo
 !0                  /* 1 (true) */
@@ -315,20 +315,20 @@ sequence[3]         /* Third element */
 
 ```moo
 mylist = {10, 20, 30, 40, 50};
-mylist[$]           /* 50 — same as mylist[length(mylist)] */
-mylist[$ - 1]       /* 40 — second-to-last element */
-mylist[$ - 2]       /* 30 — third-to-last element */
+mylist[$]           /* 50: same as mylist[length(mylist)] */
+mylist[$ - 1]       /* 40: second-to-last element */
+mylist[$ - 2]       /* 30: third-to-last element */
 
 str = "hello";
-str[$]              /* "o" — last character */
+str[$]              /* "o": last character */
 str[$ - 1]          /* "l" */
 ```
 
 `$` can be used in range expressions as well:
 
 ```moo
-mylist[2..$]        /* {20, 30, 40, 50} — second through last */
-mylist[$-2..$]      /* {30, 40, 50} — last three elements */
+mylist[2..$]        /* {20, 30, 40, 50}: second through last */
+mylist[$-2..$]      /* {30, 40, 50}: last three elements */
 str[2..$]           /* "ello" */
 ```
 
@@ -356,8 +356,8 @@ variable[2..3] = {99}                 /* Replace two elements with one */
 Examples combining `$` with modification:
 ```moo
 mylist = {10, 20, 30};
-mylist[$] = 99;         /* {10, 20, 99} — replace last element */
-mylist[$..$] = {};      /* {10, 20} — delete last element */
+mylist[$] = 99;         /* {10, 20, 99}: replace last element */
+mylist[$..$] = {};      /* {10, 20}: delete last element */
 ```
 
 ### List Construction and Splicing
@@ -400,10 +400,10 @@ Syntax: `{target, ...} = expression`
 Distributes list elements from the right-hand side to multiple targets on the left-hand side.
 
 Target types:
-- `variable` — required element (raises E_ARGS if missing)
-- `?variable` — optional element (ignored if missing)
-- `?variable = default_expr` — optional with default value
-- `@variable` — collects remaining elements into a list
+- `variable`: required element (raises E_ARGS if missing)
+- `?variable`: optional element (ignored if missing)
+- `?variable = default_expr`: optional with default value
+- `@variable`: collects remaining elements into a list
 
 Raises E_ARGS if:
 - Insufficient elements for required targets
@@ -760,9 +760,9 @@ return;
 ### Object Basics
 
 Every object in MOO has:
-- **Player flag** — indicates if object represents a player (wizard-settable)
-- **Parent object** — inheritance hierarchy; objects inherit verbs and properties from parents
-- **Children list** — list of objects with this as parent (property: `children`)
+- **Player flag**: indicates if object represents a player (wizard-settable)
+- **Parent object**: inheritance hierarchy; objects inherit verbs and properties from parents
+- **Children list**: list of objects with this as parent (property: `children`)
 
 ### Built-in Properties
 
@@ -784,9 +784,9 @@ Standard properties available on all objects (type-constrained by system):
 
 Defined per-object with permission bits:
 
-- `r` — public read permission
-- `w` — public write permission
-- `c` — change ownership in descendants (inheritance)
+- `r`: public read permission
+- `w`: public write permission
+- `c`: change ownership in descendants (inheritance)
 
 ```moo
 obj.level = 5;          /* Define custom property */
@@ -800,10 +800,10 @@ Verbs are named MOO programs stored on objects. Each verb has:
 **Owner**: Determines execution permissions and ownership of verb code
 
 **Permission bits**:
-- `r` — non-owners can read program text
-- `w` — non-owners can modify program
-- `x` — callable from code (if omitted, only command-line callable)
-- `d` — debug bit (controls error propagation)
+- `r`: non-owners can read program text
+- `w`: non-owners can modify program
+- `x`: callable from code (if omitted, only command-line callable)
+- `d`: debug bit (controls error propagation)
 
 **Argument specifiers** (for command-line parsing):
 - Direct object type: none, "this", "any"
@@ -831,11 +831,11 @@ Verbs are named MOO programs stored on objects. Each verb has:
 
 Verb names stored as space-separated strings with wildcard support:
 
-- Exact match: `"examine"` — matches only `examine`
-- Prefix with wildcard: `"foo*"` — matches `foo`, `foob`, `foobar`, etc.
-- Suffix with wildcard: `"*bar"` — matches `bar`, `foobar`, `localbar`
-- Mid-string wildcard: `"foo*bar"` — matches `foo`, `foob`, `foo_bar`, `foobar`
-- Single `*` — matches any command
+- Exact match: `"examine"`: matches only `examine`
+- Prefix with wildcard: `"foo*"`: matches `foo`, `foob`, `foobar`, etc.
+- Suffix with wildcard: `"*bar"`: matches `bar`, `foobar`, `localbar`
+- Mid-string wildcard: `"foo*bar"`: matches `foo`, `foob`, `foo_bar`, `foobar`
+- Single `*`: matches any command
 
 ```moo
 this:add_verb(player, {"look", "l", "examine", "x"}, "this none none", #0, {}, "");
@@ -1211,7 +1211,7 @@ listset({1, 2, 3}, 99, 2)       /* {1, 99, 3} */
 
 ```moo
 setadd({1, 2, 3}, 4)            /* {1, 2, 3, 4} */
-setadd({1, 2, 3}, 2)            /* {1, 2, 3} — already present */
+setadd({1, 2, 3}, 2)            /* {1, 2, 3}: already present */
 ```
 
 **setremove(list, value)**
@@ -1219,7 +1219,7 @@ setadd({1, 2, 3}, 2)            /* {1, 2, 3} — already present */
 
 ```moo
 setremove({1, 2, 3}, 2)         /* {1, 3} */
-setremove({1, 2, 3}, 99)        /* {1, 2, 3} — not present */
+setremove({1, 2, 3}, 99)        /* {1, 2, 3}: not present */
 ```
 
 ### String Operations
