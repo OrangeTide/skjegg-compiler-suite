@@ -295,7 +295,7 @@ skip_ws(void)
                 p++;
             continue;
         }
-        /* { brace comment } — with directive handling */
+        /* { brace comment }: with directive handling */
         if (*p == '{') {
             p++;
             if (*p == '$') {

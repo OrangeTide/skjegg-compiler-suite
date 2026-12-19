@@ -383,21 +383,46 @@ handle_directive(struct mips_asm *a, const char *dir)
     if (strcmp(dir, ".section") == 0) {
         lex_next(l);
         if (l->tok.type == T_DOT_IDENT || l->tok.type == T_IDENT) {
+            char name[128];
+            int kind;
+            /* A base-section prefix name (`.text.<fn>` etc.) takes the matching
+               kind so --gc-sections can drop it and the linker script globs it
+               back.  Any other name is its own output section too; its kind
+               comes from the flag string below, defaulting to writable data.
+               This is what __attribute__((section("name"))) emits. */
             const char *n = l->tok.str;
-            /* A `.text.<fn>` / `.rodata.<fn>` / `.data.<fn>` name (a base-section
-               prefix followed by '.') is its own output section, so --gc-sections
-               can drop it on its own; the default linker script globs it back
-               into the matching output section.  A bare base name maps to the
-               fixed base section as before. */
-            if (strncmp(n, ".text", 5) == 0)
-                a->cur_section = mips_section_named(a, n, SECK_TEXT);
-            else if (strncmp(n, ".rodata", 7) == 0)
-                a->cur_section = mips_section_named(a, n, SECK_RODATA);
-            else if (strncmp(n, ".data", 5) == 0)
-                a->cur_section = mips_section_named(a, n, SECK_DATA);
-            else if (strncmp(n, ".bss", 4) == 0)
-                a->cur_section = mips_section_named(a, n, SECK_BSS);
-            else a->cur_section = MSEC_DATA;
+            if (strncmp(n, ".text", 5) == 0)        kind = SECK_TEXT;
+            else if (strncmp(n, ".rodata", 7) == 0) kind = SECK_RODATA;
+            else if (strncmp(n, ".bss", 4) == 0)    kind = SECK_BSS;
+            else                                    kind = SECK_DATA;
+            strncpy(name, n, sizeof name - 1);
+            name[sizeof name - 1] = '\0';
+            int alloc = 1;      /* no flag string => a content section (alloc) */
+            lex_next(l);
+            if (l->tok.type == T_COMMA) {
+                lex_next(l);
+                if (l->tok.type == T_STRING) {
+                    const char *fl = l->tok.str;
+                    alloc = strchr(fl, 'a') != NULL;
+                    if (strchr(fl, 'x'))      kind = SECK_TEXT;
+                    else if (strchr(fl, 'w')) kind = SECK_DATA;
+                    else                      kind = SECK_RODATA;
+                    lex_next(l);
+                    if (l->tok.type == T_COMMA) {
+                        lex_next(l);
+                        if (l->tok.type == T_AT)
+                            lex_next(l);
+                        if ((l->tok.type == T_IDENT ||
+                             l->tok.type == T_DOT_IDENT) &&
+                            strcmp(l->tok.str, "nobits") == 0)
+                            kind = SECK_BSS;
+                    }
+                }
+            }
+            /* A non-allocated section (flags "") carries no content: leave the
+               current section unchanged. */
+            if (alloc)
+                a->cur_section = mips_section_named(a, name, kind);
         }
         skip_to_eol(l);
         return;

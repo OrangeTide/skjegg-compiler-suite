@@ -11,7 +11,7 @@ ROOT=$(cd "$HERE/.." && pwd)
 CPP="${CPP:-$ROOT/build/skj-cpp}"
 
 if [ ! -x "$CPP" ]; then
-    echo "ERROR: $CPP not found — run 'make build/skj-cpp' first"
+    echo "ERROR: $CPP not found, run 'make build/skj-cpp' first"
     exit 1
 fi
 

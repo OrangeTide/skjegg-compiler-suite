@@ -1,5 +1,5 @@
 #!/bin/sh
-# vendor-skjegg.sh — vendor selected skjegg compiler components
+# vendor-skjegg.sh: vendor selected skjegg compiler components
 #
 # Copy this script into your project and edit ORIGIN below if needed.
 # Running it generates update-skjegg.sh with your component selection
@@ -761,7 +761,7 @@ emit_compiler() {
 
 # header
 cat > "$MK" <<EOF
-# skjegg.mk — vendored skjegg compiler toolkit
+# skjegg.mk: vendored skjegg compiler toolkit
 # Origin: $ORIGIN ($commit)
 # Components: $COMPONENTS
 # Generated: $(date -u +%Y-%m-%d)

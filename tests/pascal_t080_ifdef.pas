@@ -27,7 +27,7 @@ begin
   write('n');
   {$ENDIF}
 
-  { IFDEF without ELSE — skipped entirely }
+  { IFDEF without ELSE, skipped entirely }
   {$IFDEF FPC}
   write('BUG');
   {$ENDIF}

@@ -1,4 +1,4 @@
-/* internal.h : C preprocessor library — private data structures */
+/* internal.h : C preprocessor library, private data structures */
 
 #ifndef CPP_INTERNAL_H
 #define CPP_INTERNAL_H

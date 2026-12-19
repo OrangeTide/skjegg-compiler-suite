@@ -1,5 +1,5 @@
 /* coldfire.h : embeddable ColdFire V4e CPU emulator */
-/* Copyright (c) 2026 Jon Mayo — MIT-0 OR Public Domain */
+/* Copyright (c) 2026 Jon Mayo - MIT-0 OR Public Domain */
 
 #ifndef COLDFIRE_H
 #define COLDFIRE_H
@@ -130,7 +130,7 @@ typedef uint32_t (*cf_read_fn)(void *ctx, uint32_t addr);
 typedef void (*cf_write_fn)(void *ctx, uint32_t addr, uint32_t val);
 
 /* Hypercall callback: invoked on LINE_A opcodes that are not MOV3Q.
- * The full opword is passed — bits 11-0 encode the function ID.
+ * The full opword is passed: bits 11-0 encode the function ID.
  * Return 0 if handled, nonzero to fall through to LINE_A exception. */
 struct cf_cpu;
 typedef int (*cf_hypercall_fn)(struct cf_cpu *cpu, uint16_t opword, void *ctx);

@@ -1,4 +1,4 @@
-/* mips.h : MIPS I (R2000/R3000, little-endian, o32) assembler — shared types
+/* mips.h : MIPS I (R2000/R3000, little-endian, o32) assembler, shared types
  *
  * A third front end for the assembler skeleton (asm_lex.c + asm_obj.c), beside
  * the ColdFire and RISC-V ones.  It reads the GAS-syntax subset the MIPS I

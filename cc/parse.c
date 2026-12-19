@@ -173,6 +173,13 @@ add_tag(const char *name, struct cc_type *type)
 static struct cc_type *parse_declspec(int *is_static, int *is_extern, int *is_typedef);
 static long long const_eval(struct cc_node *n);
 
+/* GNU __attribute__ support.  parse_gnu_attributes consumes a run of
+   __attribute__((...)) and records the recognized ones in *out (NULL = parse
+   and discard).  declspec_attrs holds those seen inside the most recent
+   parse_declspec, read by the declaration right after it returns. */
+static void parse_gnu_attributes(struct cc_attrs *out);
+static struct cc_attrs declspec_attrs;
+
 /* _Alignas requested by the declspec just parsed (0 = none); read by the
    declaration immediately after parse_declspec returns. */
 static int declspec_alignas;
@@ -223,6 +230,7 @@ parse_fields(void)
         for (;;) {
             char *name = NULL;
             struct cc_type *ft = parse_declarator(base, &name);
+            parse_gnu_attributes(NULL);     /* trailing attrs on a struct member */
             struct cc_field *f = arena_alloc(parse_arena, sizeof *f);
             memset(f, 0, sizeof *f);
             f->name = name;
@@ -262,7 +270,7 @@ layout_struct(struct cc_type *t)
     for (struct cc_field *f = t->fields; f; f = f->next) {
         if (f->bits != 0) {
             int tsz = cc_type_size(f->type);
-            int a = cc_type_align(f->type);
+            int a = t->packed ? 1 : cc_type_align(f->type);
             if (a > max_align) max_align = a;
             if (f->bits < 0) {          /* zero-width: close the unit, realign */
                 bf_off = -1;
@@ -281,7 +289,7 @@ layout_struct(struct cc_type *t)
             f->bit_off = bf_bits;
             bf_bits += f->bits;
         } else {
-            int a = cc_type_align(f->type);
+            int a = t->packed ? 1 : cc_type_align(f->type);
             if (a > max_align) max_align = a;
             bf_off = -1;                /* an ordinary field closes the unit */
             bf_bits = 0;
@@ -303,7 +311,7 @@ layout_union(struct cc_type *t)
     for (struct cc_field *f = t->fields; f; f = f->next) {
         f->offset = 0;
         int sz = cc_type_size(f->type);
-        int a = cc_type_align(f->type);
+        int a = t->packed ? 1 : cc_type_align(f->type);
         if (sz > max_size) max_size = sz;
         if (a > max_align) max_align = a;
     }
@@ -340,6 +348,7 @@ parse_declspec(int *is_static, int *is_extern, int *is_typedef)
 
     declspec_alignas = 0;
     declspec_inline = 0;
+    memset(&declspec_attrs, 0, sizeof declspec_attrs);
     if (is_static) *is_static = 0;
     if (is_extern) *is_extern = 0;
     if (is_typedef) *is_typedef = 0;
@@ -373,6 +382,11 @@ parse_declspec(int *is_static, int *is_extern, int *is_typedef)
         case TOK_VOLATILE:
         case TOK_RESTRICT:
             next();
+            continue;
+        case TOK_ATTRIBUTE:
+            /* __attribute__ interleaved among the specifiers (leading, or
+               between storage class and type).  Merge into declspec_attrs. */
+            parse_gnu_attributes(&declspec_attrs);
             continue;
         case TOK_ALIGNAS: {
             /* _Alignas(constant) or _Alignas(type): raise the alignment */
@@ -456,7 +470,11 @@ parse_declspec(int *is_static, int *is_extern, int *is_typedef)
         case TOK_STRUCT:
         case TOK_UNION: {
             int is_union = (t.kind == TOK_UNION);
+            struct cc_attrs sattrs;
+            int have_body = 0;
+            memset(&sattrs, 0, sizeof sattrs);
             next();
+            parse_gnu_attributes(&sattrs);  /* struct __attribute__((..)) tag */
             char *tag_name = NULL;
             struct cc_token nt = peek();
             if (nt.kind == TOK_IDENT) {
@@ -481,10 +499,7 @@ parse_declspec(int *is_static, int *is_extern, int *is_typedef)
                         add_tag(tag_name, result);
                 }
                 result->fields = parse_fields();
-                if (is_union)
-                    layout_union(result);
-                else
-                    layout_struct(result);
+                have_body = 1;
             } else {
                 result = find_tag(tag_name);
                 if (!result) {
@@ -495,11 +510,23 @@ parse_declspec(int *is_static, int *is_extern, int *is_typedef)
                     add_tag(tag_name, result);
                 }
             }
+            /* trailing attrs, then lay out: packed (from either position) must be
+               known before layout so it can cap field alignment at 1. */
+            parse_gnu_attributes(&sattrs);  /* struct {...} __attribute__((..)) */
+            if (have_body) {
+                if (sattrs.packed)
+                    result->packed = 1;
+                if (is_union)
+                    layout_union(result);
+                else
+                    layout_struct(result);
+            }
             saw_type = 1;
             goto done;
         }
         case TOK_ENUM: {
             next();
+            parse_gnu_attributes(NULL);     /* enum __attribute__((..)) tag */
             char *tag_name = NULL;
             struct cc_token nt = peek();
             if (nt.kind == TOK_IDENT) {
@@ -531,6 +558,7 @@ parse_declspec(int *is_static, int *is_extern, int *is_typedef)
                     add_tag(tag_name, et);
                 }
             }
+            parse_gnu_attributes(NULL);     /* enum {...} __attribute__((..)) */
             result = arena_alloc(parse_arena, sizeof *result);
             memset(result, 0, sizeof *result);
             result->kind = TY_ENUM;
@@ -675,6 +703,169 @@ cc_const_eval(struct cc_node *n)
     return const_eval(n);
 }
 
+/* Consume a balanced '(' ... ')' whose opening paren is the next token, used to
+   skip an attribute's argument list we do not interpret. */
+static void
+attr_skip_args(void)
+{
+    int depth = 0;
+    do {
+        struct cc_token t = next();
+        if (t.kind == TOK_LPAREN) depth++;
+        else if (t.kind == TOK_RPAREN) depth--;
+        else if (t.kind == TOK_EOF)
+            die("parse error at line %d: unterminated __attribute__",
+                cc_lex_line());
+    } while (depth > 0);
+}
+
+/* Warn, once per distinct name, about an attribute the toolchain does not act
+   on.  The name is accepted and ignored; this just surfaces it. */
+static void
+warn_unknown_attr(const char *name)
+{
+    static char *seen[64];
+    static int nseen;
+    int i;
+    for (i = 0; i < nseen; i++)
+        if (strcmp(seen[i], name) == 0)
+            return;
+    if (nseen < (int)(sizeof seen / sizeof seen[0]))
+        seen[nseen++] = arena_strdup(parse_arena, name);
+    warn("%s:%d: ignoring unsupported __attribute__((%s))",
+         cc_lex_file(), cc_lex_line(), name);
+}
+
+/* Parse a run of GNU __attribute__((a, b(args), ...)).  Recognized attributes
+   set fields in *out (which may be NULL to parse and discard); every other name
+   is accepted and ignored.  Both the plain (naked) and the reserved (__naked__)
+   spellings are taken.  Called wherever GCC permits attributes: inside a
+   declaration specifier list, and trailing a declarator or a function header. */
+static void
+parse_gnu_attributes(struct cc_attrs *out)
+{
+    while (peek().kind == TOK_ATTRIBUTE) {
+        next();                 /* __attribute__ */
+        expect(TOK_LPAREN);
+        expect(TOK_LPAREN);
+        while (peek().kind != TOK_RPAREN && peek().kind != TOK_EOF) {
+            struct cc_token t = peek();
+            char name[64];
+            const char *rp;
+            int rlen;
+
+            if (t.kind == TOK_COMMA) {          /* empty attribute item */
+                next();
+                continue;
+            }
+            if (t.kind != TOK_IDENT) {
+                /* a name that is a keyword (e.g. const) or other token: eat it
+                   and any args, ignore it, keep going */
+                next();
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+                if (!consume(TOK_COMMA))
+                    break;
+                continue;
+            }
+            /* strip a reserved __name__ wrapper down to name */
+            rp = t.sval;
+            rlen = t.slen;
+            if (rlen >= 4 && rp[0] == '_' && rp[1] == '_' &&
+                rp[rlen - 1] == '_' && rp[rlen - 2] == '_') {
+                rp += 2;
+                rlen -= 4;
+            }
+            if (rlen > (int)sizeof name - 1)
+                rlen = (int)sizeof name - 1;
+            memcpy(name, rp, (size_t)rlen);
+            name[rlen] = '\0';
+            next();                             /* consume the attribute name */
+
+            if (strcmp(name, "section") == 0) {
+                struct cc_token s;
+                expect(TOK_LPAREN);
+                s = expect(TOK_STRLIT);
+                expect(TOK_RPAREN);
+                if (out)
+                    out->section = arena_strndup(parse_arena, s.sval, s.slen);
+            } else if (strcmp(name, "aligned") == 0) {
+                int al = 0;
+                if (consume(TOK_LPAREN)) {
+                    al = (int)const_eval(parse_assign_expr());
+                    expect(TOK_RPAREN);
+                }
+                if (out && al > out->aligned)
+                    out->aligned = al;
+            } else if (strcmp(name, "naked") == 0) {
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+                if (out)
+                    out->naked = 1;
+            } else if (strcmp(name, "interrupt") == 0 ||
+                       strcmp(name, "interrupt_handler") == 0) {
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();           /* interrupt("type") form */
+                if (out)
+                    out->interrupt = 1;
+            } else if (strcmp(name, "used") == 0 ||
+                       strcmp(name, "retain") == 0) {
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+                if (out)
+                    out->used = 1;
+            } else if (strcmp(name, "weak") == 0) {
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+                if (out)
+                    out->weak = 1;
+            } else if (strcmp(name, "packed") == 0) {
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+                if (out)
+                    out->packed = 1;
+            } else if (strcmp(name, "alias") == 0) {
+                struct cc_token s;
+                expect(TOK_LPAREN);
+                s = expect(TOK_STRLIT);
+                expect(TOK_RPAREN);
+                if (out)
+                    out->alias = arena_strndup(parse_arena, s.sval, s.slen);
+            } else if (strcmp(name, "visibility") == 0 ||
+                       strcmp(name, "always_inline") == 0 ||
+                       strcmp(name, "noinline") == 0 ||
+                       strcmp(name, "gnu_inline") == 0) {
+                /* Accepted without effect: visibility has no meaning in a
+                   static-only link, and skj-cc does not inline, so the inline
+                   hints are advisory only. */
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+            } else {
+                if (peek().kind == TOK_LPAREN)
+                    attr_skip_args();
+                warn_unknown_attr(name);
+            }
+            if (!consume(TOK_COMMA))
+                break;
+        }
+        expect(TOK_RPAREN);
+        expect(TOK_RPAREN);
+    }
+}
+
+/* Copy the recognized attributes onto a declaration node. */
+static void
+apply_attrs(struct cc_node *n, const struct cc_attrs *a)
+{
+    n->is_naked = a->naked;
+    n->is_interrupt = a->interrupt;
+    n->is_weak = a->weak;
+    n->section = a->section;
+    n->alias = a->alias;
+    if (a->aligned > n->align)
+        n->align = a->aligned;
+}
+
 /* C11 _Static_assert ( constant-expression , string-literal ) ; evaluated at
    parse time. The message string is optional (the C23 form). A failed
    assertion dies with the message; a passing one produces no AST node. Appears
@@ -732,7 +923,7 @@ parse_declarator(struct cc_type *base, char **name_out)
             inner = parse_declarator(base, &name);
             expect(TOK_RPAREN);
         } else {
-            /* not grouping — put back the '(' */
+            /* not grouping, put back the '(' */
             ungettok(lp);
         }
     } else if (peek().kind == TOK_IDENT) {
@@ -785,6 +976,7 @@ parse_declarator(struct cc_type *base, char **name_out)
                         struct cc_type *pt = parse_declspec(&d1, &d2, NULL);
                         char *pname = NULL;
                         pt = parse_declarator(pt, &pname);
+                        parse_gnu_attributes(NULL); /* trailing attrs on a param */
                         /* C99 6.7.5.3p7: a parameter of array type is adjusted
                            to a pointer to its element, and a parameter of
                            function type to a pointer to the function.  Without
@@ -1280,6 +1472,7 @@ parse_local_decl(struct cc_type *base, int is_static, int is_extern)
     for (;;) {
         char *name = NULL;
         struct cc_type *dt = parse_declarator(base, &name);
+        parse_gnu_attributes(NULL);     /* trailing attrs on a local declarator */
         struct cc_node *n = node(ND_LOCAL_DECL, cc_lex_line());
         n->name = name;
         n->decl_type = dt;
@@ -1559,6 +1752,7 @@ parse_top_decl(void)
     struct cc_type *base = parse_declspec(&is_static, &is_extern, &is_typedef);
     int dspec_align = declspec_alignas;
     int dspec_inline = declspec_inline;
+    struct cc_attrs dattrs = declspec_attrs;    /* attrs from the shared declspec */
 
     /* bare struct/enum declaration */
     if (consume(TOK_SEMI))
@@ -1566,6 +1760,12 @@ parse_top_decl(void)
 
     char *name = NULL;
     struct cc_type *dt = parse_declarator(base, &name);
+    /* attributes trailing the declarator / function header, e.g.
+       void f(void) __attribute__((naked)) { ... } or int g __attribute__((...)).
+       parse_declarator may have reset declspec_attrs via a parameter declspec,
+       so start from the saved dattrs. */
+    struct cc_attrs attrs = dattrs;
+    parse_gnu_attributes(&attrs);
 
     /* A top-level declarator with no name is invalid (the nameless bare
        struct/enum declaration was already consumed by the TOK_SEMI above), and
@@ -1579,6 +1779,7 @@ parse_top_decl(void)
         while (consume(TOK_COMMA)) {
             char *n2 = NULL;
             struct cc_type *dt2 = parse_declarator(base, &n2);
+            parse_gnu_attributes(NULL);     /* trailing attrs on this typedef name */
             if (!n2)
                 die("parse error at line %d: declarator has no name",
                     cc_lex_line());
@@ -1596,6 +1797,7 @@ parse_top_decl(void)
         n->decl_type = dt;
         n->is_static = is_static;
         n->is_inline = dspec_inline;
+        apply_attrs(n, &attrs);
         /* add params to scope */
         push_scope();
         for (struct cc_param *pp = dt->params; pp; pp = pp->next) {
@@ -1616,6 +1818,7 @@ parse_top_decl(void)
         n->is_static = is_static;
         n->is_extern = is_extern;
         n->align = dspec_align;
+        apply_attrs(n, &attrs);
         if (consume(TOK_ASSIGN))
             n->a = parse_initializer();
         head = n;
@@ -1625,6 +1828,8 @@ parse_top_decl(void)
         char *n2 = NULL;
         struct cc_type *dt2 = parse_declarator(base, &n2);
         struct cc_node *n;
+        struct cc_attrs attrs2 = dattrs;            /* the shared declspec attrs */
+        parse_gnu_attributes(&attrs2);              /* this declarator's trailing attrs */
         if (!n2)
             die("parse error at line %d: declarator has no name",
                 cc_lex_line());
@@ -1634,6 +1839,7 @@ parse_top_decl(void)
         n->is_static = is_static;
         n->is_extern = is_extern;
         n->align = dspec_align;
+        apply_attrs(n, &attrs2);
         if (consume(TOK_ASSIGN))
             n->a = parse_initializer();
         tail->next = n;

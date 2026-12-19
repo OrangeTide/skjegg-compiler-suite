@@ -111,6 +111,25 @@ global_elsz(struct ir_global *g)
     }
 }
 
+/* GNU alias("target") list for the program being emitted (set in target_emit). */
+static struct ir_alias *cur_aliases;
+
+/* Emit the co-located labels of every alias whose target is `sym`, just before
+   the target's own label, so both names resolve to one address. */
+static void
+emit_aliases_for(FILE *out, const char *sym)
+{
+    for (struct ir_alias *al = cur_aliases; al; al = al->next) {
+        if (strcmp(al->target, sym) != 0)
+            continue;
+        if (al->is_weak)
+            fprintf(out, ".weak %s\n", asm_sym(al->name));
+        else if (!al->is_local)
+            fprintf(out, ".globl %s\n", asm_sym(al->name));
+        fprintf(out, "%s:\n", asm_sym(al->name));
+    }
+}
+
 /* natural alignment (byte count, raised by _Alignas) + global + label */
 static void
 emit_global_head(FILE *out, struct ir_global *g)
@@ -119,7 +138,10 @@ emit_global_head(FILE *out, struct ir_global *g)
     if (g->align > alb)
         alb = g->align;
     fprintf(out, ".align %d\n", alb);
-    if (!g->is_local)
+    emit_aliases_for(out, g->name);
+    if (g->is_weak)
+        fprintf(out, ".weak %s\n", asm_sym(g->name));
+    else if (!g->is_local)
         fprintf(out, ".globl %s\n", asm_sym(g->name));
     fprintf(out, "%s:\n", asm_sym(g->name));
 }
@@ -180,8 +202,27 @@ emit_globals(FILE *out, struct ir_program *prog)
     int any_bss = 0;
     int any_ro = 0;
 
+    /* A global with an explicit section("name") goes there, each in its own
+       section, and is skipped by the default .data/.rodata/.bss passes. */
+    for (g = prog->globals; g; g = g->next) {
+        if (!g->section)
+            continue;
+        fprintf(out, "\n.section %s,\"%s\",@progbits\n", g->section,
+                g->is_rodata ? "a" : "aw");
+        emit_global_head(out, g);
+        if (global_is_bss(g)) {
+            int elsz = global_elsz(g);
+            fprintf(out, "\t.zero %d\n",
+                    (g->arr_size > 0) ? g->arr_size * elsz : elsz);
+        } else {
+            emit_global_def(out, g);
+        }
+    }
+
     fputs("\n.data\n", out);
     for (g = prog->globals; g; g = g->next) {
+        if (g->section)
+            continue;
         if (global_is_bss(g)) {
             any_bss = 1;
             continue;
@@ -198,7 +239,7 @@ emit_globals(FILE *out, struct ir_program *prog)
     if (any_ro) {
         fputs("\n.section .rodata\n", out);
         for (g = prog->globals; g; g = g->next) {
-            if (global_is_bss(g) || !g->is_rodata)
+            if (g->section || global_is_bss(g) || !g->is_rodata)
                 continue;
             emit_global_head(out, g);
             emit_global_def(out, g);
@@ -215,7 +256,7 @@ emit_globals(FILE *out, struct ir_program *prog)
         int elsz = global_elsz(g);
         int sz;
 
-        if (!global_is_bss(g))
+        if (g->section || !global_is_bss(g))
             continue;
         emit_global_head(out, g);
         sz = (g->arr_size > 0) ? g->arr_size * elsz : elsz;
@@ -256,6 +297,10 @@ emit_externs(FILE *out, struct ir_program *prog)
         strset_add(&defined, fn->name);
     for (g = prog->globals; g; g = g->next)
         strset_add(&defined, g->name);
+    /* an alias is defined here too (as a co-located label), so a reference to
+       one must not be declared extern */
+    for (struct ir_alias *al = prog->aliases; al; al = al->next)
+        strset_add(&defined, al->name);
 
     strset_init(&seen);
     for (fn = prog->funcs; fn; fn = fn->next) {
@@ -323,6 +368,7 @@ target_emit(FILE *out, struct ir_program *prog)
     struct mc *m;
     int serial = 0;
 
+    cur_aliases = prog->aliases;
     fputs(".intel_syntax noprefix\n", out);
     fputs("# generated x86-64 (LP64) assembly, GNU intel syntax\n", out);
     emit_externs(out, prog);
@@ -336,12 +382,17 @@ target_emit(FILE *out, struct ir_program *prog)
         char err[128];
         int rc;
 
-        if (target_function_sections)
+        if (fn->section)
+            fprintf(out, "\n.section %s,\"ax\",@progbits\n", fn->section);
+        else if (target_function_sections)
             fprintf(out, "\n.section .text.%s,\"ax\",@progbits\n",
                     asm_sym(fn->name));
         else
             fputs("\n.text\n", out);
-        if (!fn->is_local)
+        emit_aliases_for(out, fn->name);
+        if (fn->is_weak)
+            fprintf(out, ".weak %s\n", asm_sym(fn->name));
+        else if (!fn->is_local)
             fprintf(out, ".globl %s\n", asm_sym(fn->name));
         fprintf(out, "%s:\n", asm_sym(fn->name));
 

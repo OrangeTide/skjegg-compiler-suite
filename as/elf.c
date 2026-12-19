@@ -474,7 +474,7 @@ elf_write(struct assembler *a, FILE *out)
     /* Section headers */
     memset(shdr, 0, sizeof(shdr));
 
-    /* SH_NULL — already zeroed */
+    /* SH_NULL: already zeroed */
 
     /* SH_TEXT */
     put32(shdr[SH_TEXT] + 0, (uint32_t)shname[SH_TEXT]);

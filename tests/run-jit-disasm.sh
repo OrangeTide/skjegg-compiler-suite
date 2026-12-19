@@ -28,7 +28,7 @@ MARCH="${MARCH:-aarch64}"
 
 # inline asm is not a byte-sink feature (excluded from the JIT suite too); a
 # target with more gaps (e.g. RV32 varargs and by-value structs) adds them here
-EXCLUDE="${EXCLUDE:-cc_t077_inline_asm}"
+EXCLUDE="${EXCLUDE:-cc_t077_inline_asm cc_t120_naked cc_t121_asm_constraints cc_t124_alias cc_t125_asm_mem cc_t126_interrupt}"
 
 bin="${BIN:-$ROOT/build/jitdis.bin}"
 fail=0

@@ -124,7 +124,7 @@ struct node {
     int is_forward;
     int is_external;
     int downto;
-    int iocheck;        /* N_CALL: {$I±} state at the call site (1 = trap) */
+    int iocheck;        /* N_CALL: {$I+}/{$I-} state at the call site (1 = trap) */
     int is_unit;        /* N_PROGRAM: this compilation unit is a `unit`, not a
                            `program` (no main block, routines are exported) */
 };

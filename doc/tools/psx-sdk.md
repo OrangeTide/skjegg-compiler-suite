@@ -27,7 +27,7 @@ table top to bottom: each layer says how it reaches the one beneath it.
 | **Game** | your program, in C, Pascal, Kobold, or BASIC | in C, `#include "psx.h"` and call `libpsx` directly; in Pascal, Kobold, and BASIC, go through the binding below |
 | **Binding** (Pascal, Kobold, BASIC) | the `psx.pas` unit, the `psx.kp` umbrella over its per-subsystem leaves (`psx.gpu`, `psx.pad`, ...), and the `psx.bas` module (`EXTERNAL` declarations): name-binding with no logic | Pascal and Kobold share the toolkit stack calling convention `libpsx` uses; BASIC follows the platform psABI and crosses `INT` at the C `int` width (`EXTERNAL`), so the binding is a name-and-width layer, not a shim |
 | **`libpsx`** | one C-and-assembly library: the `gpu`, `dma`, `irq`, `spu`, `pad`, `timer`, `cd`, `fixed`, `gte`, `ot`, `tex`, and `debug` modules, plus the BIOS shims | `volatile` MMIO loads and stores, and BIOS A0/B0/C0 calls |
-| **Hardware** | the GPU, SPU, controllers, CD-ROM, timers, and the BIOS | — |
+| **Hardware** | the GPU, SPU, controllers, CD-ROM, timers, and the BIOS | n/a |
 
 The whole stack links into one PS-EXE image, the `start_psx.S` crt plus
 `skj-ld-mips -f ps-exe`, which a retail BIOS boots. Two things carry the design:

@@ -37,7 +37,7 @@ cond_active(struct cpp *p)
     return p->cond->active;
 }
 
-/* Expression evaluator — recursive descent */
+/* Expression evaluator: recursive descent */
 
 struct eval_ctx {
     struct cpp *cpp;
@@ -138,7 +138,7 @@ eval_primary(struct eval_ctx *e)
         return val;
     }
 
-    /* unknown identifier → 0 (per spec) */
+    /* unknown identifier -> 0 (per spec) */
     if (e->cur->kind == PP_IDENT) {
         eval_advance(e);
         return 0;

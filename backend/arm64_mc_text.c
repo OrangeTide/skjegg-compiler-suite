@@ -382,6 +382,35 @@ global_elsz(struct ir_global *g)
     }
 }
 
+/* GNU alias("target") list for the program being emitted (set in target_emit). */
+static struct ir_alias *cur_aliases;
+
+/* Emit the co-located labels of every alias whose target is `sym`, just before
+   the target's own label, so both names resolve to one address. */
+static void
+emit_aliases_for(FILE *out, const char *sym)
+{
+    for (struct ir_alias *al = cur_aliases; al; al = al->next) {
+        if (strcmp(al->target, sym) != 0)
+            continue;
+        if (al->is_weak)
+            fprintf(out, "\t.weak %s%s\n", sympfx(), al->name);
+        else if (!al->is_local)
+            fprintf(out, "\t.globl %s%s\n", sympfx(), al->name);
+        fprintf(out, "%s%s:\n", sympfx(), al->name);
+    }
+}
+
+/* true when `name` is the target of some alias in this program */
+static int
+is_alias_target(const char *name)
+{
+    for (struct ir_alias *al = cur_aliases; al; al = al->next)
+        if (strcmp(al->target, name) == 0)
+            return 1;
+    return 0;
+}
+
 /* alignment (power-of-two exponent) + optional .globl + label */
 static void
 emit_global_head(FILE *out, struct ir_global *g)
@@ -392,7 +421,10 @@ emit_global_head(FILE *out, struct ir_global *g)
     while ((1 << e) < alb)
         e++;
     fprintf(out, "\t.align %d\n", e);
-    if (!g->is_local)
+    emit_aliases_for(out, g->name);
+    if (g->is_weak)
+        fprintf(out, "\t.weak %s%s\n", sympfx(), g->name);
+    else if (!g->is_local)
         fprintf(out, "\t.globl %s%s\n", sympfx(), g->name);
     fprintf(out, "%s%s:\n", sympfx(), g->name);
 }
@@ -448,8 +480,28 @@ emit_globals(FILE *out, struct ir_program *prog)
     int any_bss = 0;
     int any_ro = 0;
 
+    /* A global with an explicit section("name") goes there, each in its own
+       section (ELF only; the Mach-O segment,section form is not synthesized, so
+       on Darwin a sectioned global falls into the default placement below). */
+    for (g = prog->globals; g; g = g->next) {
+        if (!g->section || SKJ_ARM64_DARWIN)
+            continue;
+        fprintf(out, "\n\t.section %s,\"%s\",@progbits\n", g->section,
+                g->is_rodata ? "a" : "aw");
+        emit_global_head(out, g);
+        if (global_is_bss(g)) {
+            int elsz = global_elsz(g);
+            fprintf(out, "\t.space %d\n",
+                    (g->arr_size > 0) ? g->arr_size * elsz : elsz);
+        } else {
+            emit_global_def(out, g);
+        }
+    }
+
     fputs("\n\t.data\n", out);
     for (g = prog->globals; g; g = g->next) {
+        if (g->section && !SKJ_ARM64_DARWIN)
+            continue;
         if (global_is_bss(g)) {
             any_bss = 1;
             continue;
@@ -469,7 +521,8 @@ emit_globals(FILE *out, struct ir_program *prog)
     if (any_ro) {
         fputs(SKJ_ARM64_DARWIN ? "\n\t.section __DATA,__const\n" : "\n\t.section .rodata\n", out);
         for (g = prog->globals; g; g = g->next) {
-            if (global_is_bss(g) || !g->is_rodata)
+            if ((g->section && !SKJ_ARM64_DARWIN) ||
+                global_is_bss(g) || !g->is_rodata)
                 continue;
             emit_global_head(out, g);
             emit_global_def(out, g);
@@ -489,16 +542,27 @@ emit_globals(FILE *out, struct ir_program *prog)
         int elsz = global_elsz(g);
         int sz;
 
-        if (!global_is_bss(g))
+        if ((g->section && !SKJ_ARM64_DARWIN) || !global_is_bss(g))
             continue;
         sz = (g->arr_size > 0) ? g->arr_size * elsz : elsz;
-        if (SKJ_ARM64_DARWIN) {
+        if (SKJ_ARM64_DARWIN && is_alias_target(g->name)) {
+            /* A Mach-O .zerofill directive names a single symbol and carries no
+               label line, so a co-located alias cannot ride on it.  Emit this
+               rare alias-target symbol into __data as a labeled, zeroed block
+               (its zeros cost file space, unlike __bss) so the alias label can
+               sit beside it. */
+            fputs("\n\t.data\n", out);
+            emit_global_head(out, g);
+            fprintf(out, "\t.space %d\n", sz);
+        } else if (SKJ_ARM64_DARWIN) {
             int alb = 8, e = 0;
             if (g->align > alb)
                 alb = g->align;
             while ((1 << e) < alb)
                 e++;
-            if (!g->is_local)
+            if (g->is_weak)
+                fprintf(out, "\t.weak %s%s\n", sympfx(), g->name);
+            else if (!g->is_local)
                 fprintf(out, "\t.globl %s%s\n", sympfx(), g->name);
             fprintf(out, "\t.zerofill __DATA,__bss,%s%s,%d,%d\n",
                 sympfx(), g->name, sz, e);
@@ -522,6 +586,7 @@ target_emit(FILE *out, struct ir_program *prog)
     const char *dbg_files[256];
     int dbg_nfiles = 0;
 
+    cur_aliases = prog->aliases;
     fputs("// generated AArch64 (ARM64) assembly\n", out);
 
     /* Under -g each function carries its defining source file; emit a .file N
@@ -554,12 +619,18 @@ target_emit(FILE *out, struct ir_program *prog)
     for (fn = prog->funcs; fn; fn = fn->next) {
         char err[128];
 
-        if (target_function_sections)
+        if (fn->section && !SKJ_ARM64_DARWIN)
+            fprintf(out, "\n\t.section\t%s,\"ax\",@progbits\n\t.align 2\n",
+                    fn->section);
+        else if (target_function_sections)
             fprintf(out, "\n\t.section\t.text.%s%s,\"ax\",@progbits\n\t.align 2\n",
                     sympfx(), fn->name);
         else
             fputs("\n\t.text\n\t.align 2\n", out);
-        if (!fn->is_local)
+        emit_aliases_for(out, fn->name);
+        if (fn->is_weak)
+            fprintf(out, "\t.weak %s%s\n", sympfx(), fn->name);
+        else if (!fn->is_local)
             fprintf(out, "\t.globl %s%s\n", sympfx(), fn->name);
         fprintf(out, "%s%s:\n", sympfx(), fn->name);
 

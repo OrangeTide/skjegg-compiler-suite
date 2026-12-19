@@ -471,18 +471,35 @@ handle_directive(struct a64_asm *a, const char *dir)
         if (l->tok.type == T_DOT_IDENT || l->tok.type == T_IDENT) {
             const char *n = l->tok.str;
             if (n[0] == '.') {              /* ELF section name */
-                /* A `.text.<fn>` / `.rodata.<fn>` name (a base-section prefix
-                   plus a dot) is its own output section under -ffunction-sections,
-                   so --gc-sections can drop it; the linker script globs it back.
-                   A bare base name maps to the fixed base section as before. */
-                if (strncmp(n, ".text", 5) == 0)
-                    set_section(a, a64_section_named(a, n, SECK_TEXT));
-                else if (strncmp(n, ".rodata", 7) == 0)
-                    set_section(a, a64_section_named(a, n, SECK_RODATA));
-                else if (strncmp(n, ".data", 5) == 0)
-                    set_section(a, a64_section_named(a, n, SECK_DATA));
-                else if (strncmp(n, ".bss", 4) == 0)
-                    set_section(a, a64_section_named(a, n, SECK_BSS));
+                /* A base-section prefix name (`.text.<fn>` etc.) takes the
+                   matching kind so --gc-sections can drop it and the linker
+                   script globs it back.  Any other name is its own output
+                   section too; its kind comes from the flag string below,
+                   defaulting to writable data.  This is what
+                   __attribute__((section("name"))) emits. */
+                char name[128];
+                int kind, alloc = 1;
+                if (strncmp(n, ".text", 5) == 0)        kind = SECK_TEXT;
+                else if (strncmp(n, ".rodata", 7) == 0) kind = SECK_RODATA;
+                else if (strncmp(n, ".bss", 4) == 0)    kind = SECK_BSS;
+                else                                    kind = SECK_DATA;
+                strncpy(name, n, sizeof name - 1);
+                name[sizeof name - 1] = '\0';
+                lex_next(l);
+                if (l->tok.type == T_COMMA) {
+                    lex_next(l);
+                    if (l->tok.type == T_STRING) {
+                        const char *fl = l->tok.str;
+                        alloc = strchr(fl, 'a') != NULL;
+                        if (strchr(fl, 'x'))      kind = SECK_TEXT;
+                        else if (strchr(fl, 'w')) kind = SECK_DATA;
+                        else                      kind = SECK_RODATA;
+                    }
+                }
+                /* A non-allocated section (e.g. .note.GNU-stack, flags "")
+                   carries no content: leave the current section unchanged. */
+                if (alloc)
+                    set_section(a, a64_section_named(a, name, kind));
             } else {                        /* Mach-O `__SEG,__sect` */
                 lex_next(l);
                 if (l->tok.type == T_COMMA)

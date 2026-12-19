@@ -781,7 +781,7 @@ emit_asm_ext(FILE *out, struct ir_func *fn, struct ir_insn *i)
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
-        if (op->is_output && !op->is_inout)
+        if (op->is_output && !op->is_inout && !op->is_mem)
             continue;                   /* write-only: no value in */
         if (op->pin_reg) {
             if (home >= 0)
@@ -814,7 +814,16 @@ emit_asm_ext(FILE *out, struct ir_func *fn, struct ir_insn *i)
             s--;
             if (idx >= n)
                 die("mips: asm operand %%%d out of range", idx);
-            fputs(opreg[idx], out);
+            if (ai->ops[idx].is_mem) {
+                /* a memory operand: the register holds the address, so %N is a
+                   zero-displacement base reference 0(reg) for a load/store */
+                fputc('0', out);
+                fputc('(', out);
+                fputs(opreg[idx], out);
+                fputc(')', out);
+            } else {
+                fputs(opreg[idx], out);
+            }
         } else {
             fputc('%', out);
             fputc(*s, out);
@@ -831,6 +840,8 @@ emit_asm_ext(FILE *out, struct ir_func *fn, struct ir_insn *i)
         struct ir_asm_op *op = &ai->ops[k];
         int home = fn->temp_reg[op->temp];
 
+        if (op->is_mem)         /* written in place through its address */
+            continue;
         if (op->pin_reg) {
             if (home >= 0)
                 fprintf(out, "\tmove %s, %s\n", regs[home], opreg[k]);
@@ -904,6 +915,21 @@ compute_used_fregs(struct ir_func *fn)
 #endif
 }
 
+/* The caller-saved registers an interrupt handler must preserve for the
+   interrupted context ($v0-$v1, $a0-$a3, $t0-$t9; $ra and the $s-registers are
+   already saved by the standard frame).  $at is included because the assembler
+   uses it to expand a pseudo-instruction, so the interrupted code can hold a
+   live $at between the two real instructions of one pseudo, exactly where an
+   interrupt may land.  Saved in an $sp-relative block that wraps the standard
+   frame, so the frame's $fp-relative geometry is untouched. */
+static const char *const mips_isr[] = {
+    "$at",
+    "$v0", "$v1", "$a0", "$a1", "$a2", "$a3",
+    "$t0", "$t1", "$t2", "$t3", "$t4", "$t5", "$t6", "$t7", "$t8", "$t9",
+};
+#define MIPS_NISR ((int)(sizeof mips_isr / sizeof mips_isr[0]))
+#define MIPS_ISR_BYTES ((MIPS_NISR * 4 + 15) & ~15)
+
 static void
 emit_prologue(FILE *out, struct ir_func *fn)
 {
@@ -917,6 +943,15 @@ emit_prologue(FILE *out, struct ir_func *fn)
     int pad = total - (8 + base);
     int k;
 
+    if (fn->is_interrupt) {
+        /* .set noat: this block names $at explicitly, which the assembler
+           otherwise reserves for its own macro expansion */
+        fprintf(out, "\t.set noat\n");
+        fprintf(out, "\taddiu $sp, $sp, -%d\n", MIPS_ISR_BYTES);
+        for (k = 0; k < MIPS_NISR; k++)
+            fprintf(out, "\tsw %s, %d($sp)\n", mips_isr[k], k * 4);
+        fprintf(out, "\t.set at\n");
+    }
     fprintf(out, "\taddiu $sp, $sp, -%d\n", total);
     fprintf(out, "\tsw $ra, %d($sp)\n", total - 4);
     fprintf(out, "\tsw $fp, %d($sp)\n", total - 8);
@@ -976,6 +1011,20 @@ static void
 emit_epilogue(FILE *out, struct ir_func *fn)
 {
     emit_epilogue_no_ret(out, fn);
+    if (fn->is_interrupt) {
+        int k;
+        /* SP is back at the ISR save block; restore the caller-saved registers
+           (after no_ret, which used $t0 as scratch) and return with ERET.
+           .set noat: $at is named explicitly here. */
+        fprintf(out, "\t.set noat\n");
+        for (k = 0; k < MIPS_NISR; k++)
+            fprintf(out, "\tlw %s, %d($sp)\n", mips_isr[k], k * 4);
+        fprintf(out, "\taddiu $sp, $sp, %d\n", MIPS_ISR_BYTES);
+        fprintf(out, "\t.set at\n");
+        /* ERET (0x42000018); the in-tree assembler has no mnemonic for it */
+        fprintf(out, "\t.word 0x42000018\t# eret\n");
+        return;
+    }
     fprintf(out, "\tjr $ra\n");
 }
 
@@ -2316,6 +2365,25 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
 
 static int fn_serial;
 
+/* GNU alias("target") list for the program being emitted (set in target_emit). */
+static struct ir_alias *cur_aliases;
+
+/* Emit the co-located labels of every alias whose target is `sym`, just before
+   the target's own label, so both names resolve to one address. */
+static void
+emit_aliases_for(FILE *out, const char *sym)
+{
+    for (struct ir_alias *al = cur_aliases; al; al = al->next) {
+        if (strcmp(al->target, sym) != 0)
+            continue;
+        if (al->is_weak)
+            fprintf(out, "\t.weak %s\n", al->name);
+        else if (!al->is_local)
+            fprintf(out, "\t.globl %s\n", al->name);
+        fprintf(out, "%s:\n", al->name);
+    }
+}
+
 static void
 emit_function(FILE *out, struct ir_func *fn)
 {
@@ -2333,18 +2401,36 @@ emit_function(FILE *out, struct ir_func *fn)
         if (i->dst >= 0 && i->dst < fn->ntemps && ir_op_is_i64_def(i->op))
             temp_is_i64[i->dst] = 1;
 
-    if (target_function_sections)
+    if (fn->section)
+        fprintf(out, "\n\t.section\t%s,\"ax\",@progbits\n\t.align 2\n",
+                fn->section);
+    else if (target_function_sections)
         fprintf(out, "\n\t.section\t.text.%s,\"ax\",@progbits\n\t.align 2\n",
                 fn->name);
     else
         fprintf(out, "\n\t.text\n\t.align 2\n");
-    if (!fn->is_local)
+    if (fn->is_weak)
+        fprintf(out, "\t.weak %s\n", fn->name);
+    else if (!fn->is_local)
         fprintf(out, "\t.globl %s\n", fn->name);
     /* STT_FUNC + a size so a debugger maps an address to this function and a
        backtrace knows its extent; the body stays wholly in .text, so
        .Lfunc_end - name is its byte length. */
     fprintf(out, "\t.type %s, @function\n", fn->name);
+    emit_aliases_for(out, fn->name);
     fprintf(out, "%s:\n", fn->name);
+    /* A naked function carries no compiler frame: no prologue, no epilogue, no
+       implicit return.  Only its inline asm is emitted; the body is expected to
+       be entirely asm and to do its own return. */
+    if (fn->is_naked) {
+        for (i = fn->head; i; i = i->next)
+            if (i->op == IR_ASM)
+                emit_insn(out, fn, i);
+        fprintf(out, ".Lfunc_end%d:\n", label_prefix);
+        fprintf(out, "\t.size %s, .Lfunc_end%d-%s\n",
+                fn->name, label_prefix, fn->name);
+        return;
+    }
     emit_prologue(out, fn);
 
     for (i = fn->head; i; i = i->next) {
@@ -2472,7 +2558,10 @@ emit_global_head(FILE *out, struct ir_global *g)
     while ((1 << e) < alb)
         e++;
     fprintf(out, "\t.align %d\n", e);
-    if (!g->is_local)
+    emit_aliases_for(out, g->name);
+    if (g->is_weak)
+        fprintf(out, "\t.weak %s\n", g->name);
+    else if (!g->is_local)
         fprintf(out, "\t.globl %s\n", g->name);
     fprintf(out, "%s:\n", g->name);
 }
@@ -2527,8 +2616,27 @@ emit_globals(FILE *out, struct ir_program *prog)
     int any_bss = 0;
     int any_ro = 0;
 
+    /* A global with an explicit section("name") goes there, each in its own
+       section, and is skipped by the default .data/.rodata/.bss passes. */
+    for (g = prog->globals; g; g = g->next) {
+        if (!g->section)
+            continue;
+        fprintf(out, "\n\t.section %s,\"%s\",@progbits\n", g->section,
+                g->is_rodata ? "a" : "aw");
+        emit_global_head(out, g);
+        if (global_is_bss(g)) {
+            int elsz = global_elsz(g);
+            fprintf(out, "\t.space %d\n",
+                    (g->arr_size > 0) ? g->arr_size * elsz : elsz);
+        } else {
+            emit_global_def(out, g);
+        }
+    }
+
     fputs("\n\t.data\n", out);
     for (g = prog->globals; g; g = g->next) {
+        if (g->section)
+            continue;
         if (global_is_bss(g)) {
             any_bss = 1;
             continue;
@@ -2545,7 +2653,7 @@ emit_globals(FILE *out, struct ir_program *prog)
     if (any_ro) {
         fputs("\n\t.section .rodata\n", out);
         for (g = prog->globals; g; g = g->next) {
-            if (global_is_bss(g) || !g->is_rodata)
+            if (g->section || global_is_bss(g) || !g->is_rodata)
                 continue;
             emit_global_head(out, g);
             emit_global_def(out, g);
@@ -2561,7 +2669,7 @@ emit_globals(FILE *out, struct ir_program *prog)
         int elsz = global_elsz(g);
         int sz;
 
-        if (!global_is_bss(g))
+        if (g->section || !global_is_bss(g))
             continue;
         emit_global_head(out, g);
         sz = (g->arr_size > 0) ? g->arr_size * elsz : elsz;
@@ -2834,6 +2942,7 @@ target_emit(FILE *out, struct ir_program *prog)
     struct ir_func *fn;
 
     g_noreorder = getenv("SKJ_MIPS_NOREORDER") != NULL;
+    cur_aliases = prog->aliases;
 
     fputs("# skjegg: generated MIPS I (o32, little-endian) assembly\n", out);
     /* .set reorder: the assembler fills the delay/latency slots.

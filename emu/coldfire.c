@@ -1,5 +1,5 @@
 /* coldfire.c : ColdFire V4e CPU emulator */
-/* Copyright (c) 2026 Jon Mayo — MIT-0 OR Public Domain */
+/* Copyright (c) 2026 Jon Mayo - MIT-0 OR Public Domain */
 
 #include "coldfire.h"
 #include <limits.h>
@@ -545,7 +545,7 @@ static void write_ea(cf_cpu *cpu, ea_loc *loc, int sz, uint32_t val)
             break;
         }
         break;
-    case 1: /* address register — always full 32-bit */
+    case 1: /* address register: always full 32-bit */
         cpu->a[loc->reg] = val;
         break;
     case 2: /* memory */
@@ -555,7 +555,7 @@ static void write_ea(cf_cpu *cpu, ea_loc *loc, int sz, uint32_t val)
         default:      bus_write32(cpu, loc->addr, val); break;
         }
         break;
-    case 3: /* immediate — can't write */
+    case 3: /* immediate: can't write */
         break;
     }
 }
@@ -740,7 +740,7 @@ static void exec_move(cf_cpu *cpu, uint16_t op, int sz)
 
 static void exec_group4(cf_cpu *cpu, uint16_t op)
 {
-    /* HALT : 0100 1010 1100 1000 — must check before TST */
+    /* HALT : 0100 1010 1100 1000: must check before TST */
     if (op == 0x4AC8) {
         if (!is_supervisor(cpu)) {
             cf_exception(cpu, CF_VEC_PRIVILEGE);
@@ -756,7 +756,7 @@ static void exec_group4(cf_cpu *cpu, uint16_t op)
         return;
     }
 
-    /* PULSE : 0100 1010 1100 1100 — an unprivileged debug aid that drives a
+    /* PULSE : 0100 1010 1100 1100: an unprivileged debug aid that drives a
      * unique value on the PST pins.  There are no PST pins here, so it is a
      * NOP.  Must precede TAS, whose 0x4AC0 mask would otherwise capture it. */
     if (op == 0x4ACC)
@@ -1373,13 +1373,13 @@ static void exec_group7(cf_cpu *cpu, uint16_t op)
         uint32_t src = ea_read(cpu, ea_mode, ea_reg, sz);
 
         if (is_zero) {
-            /* MVZ — zero extend */
+            /* MVZ: zero extend */
             if (sz == SZ_BYTE)
                 cpu->d[reg] = src & 0xFF;
             else
                 cpu->d[reg] = src & 0xFFFF;
         } else {
-            /* MVS — sign extend */
+            /* MVS: sign extend */
             cpu->d[reg] = (uint32_t)sign_extend(src, sz);
         }
         set_flags_move(cpu, cpu->d[reg], SZ_LONG);
@@ -1567,7 +1567,7 @@ static void exec_groupA(cf_cpu *cpu, uint16_t op)
             /* Dn */
             cpu->d[ea_reg] = (uint32_t)val;
         } else if (ea_mode == 1) {
-            /* An — no flags affected */
+            /* An: no flags affected */
             cpu->a[ea_reg] = (uint32_t)val;
             return;
         } else {
@@ -1583,7 +1583,7 @@ static void exec_groupA(cf_cpu *cpu, uint16_t op)
          *   rrr = 000-011 ACC0-3, 100 MACSR, 101 ACCEXT01,
          *         110 MASK, 111 ACCEXT23
          *   d = direction (1=read from EMAC, 0=write to EMAC)
-         *   s = 1 for MACSR→CCR special form
+         *   s = 1 for MACSR->CCR special form
          *   nnn = data register */
         int emac_reg = (op >> 9) & 7;
         int dir = (op >> 7) & 1;
@@ -1591,14 +1591,14 @@ static void exec_groupA(cf_cpu *cpu, uint16_t op)
         int rn = op & 7;
 
         if (special && emac_reg == 4 && dir) {
-            /* MOVE MACSR,CCR — copy N/Z/V to CCR, clear C */
+            /* MOVE MACSR,CCR: copy N/Z/V to CCR, clear C */
             cpu->sr = (cpu->sr & ~0x0F) |
                       (cpu->macsr & (MACSR_N | MACSR_Z | MACSR_V));
             return;
         }
 
         if (dir) {
-            /* Read from EMAC register → Dn */
+            /* Read from EMAC register -> Dn */
             uint32_t val;
             switch (emac_reg) {
             case 0: case 1: case 2: case 3:
@@ -1628,7 +1628,7 @@ static void exec_groupA(cf_cpu *cpu, uint16_t op)
                 cpu->macsr &= ~(uint32_t)(MACSR_PAV0 << emac_reg);
             }
         } else {
-            /* Write Dn → EMAC register */
+            /* Write Dn -> EMAC register */
             uint32_t val = cpu->d[rn];
             uint32_t ext;
 
@@ -1999,7 +1999,7 @@ static void exec_groupE(cf_cpu *cpu, uint16_t op)
     int reg = op & 7;
 
     if (sz_bits == 3) {
-        /* Memory shift — not commonly used on ColdFire */
+        /* Memory shift: not commonly used on ColdFire */
         cf_exception(cpu, CF_VEC_ILLEGAL);
         return;
     }
@@ -2047,7 +2047,7 @@ static void exec_groupE(cf_cpu *cpu, uint16_t op)
             set_flag(cpu, CF_SR_X, last_out);
             set_flag(cpu, CF_SR_V, 0); /* ColdFire: V always 0 */
         } else {
-            /* ASR — arithmetic, sign-extending */
+            /* ASR: arithmetic, sign-extending */
             int32_t sval = sign_extend(val, sz);
             for (int i = 0; i < count; i++) {
                 last_out = sval & 1;
@@ -2082,7 +2082,7 @@ static void exec_groupE(cf_cpu *cpu, uint16_t op)
 
     case 3: /* ROL / ROR */
         if (dir) {
-            /* ROL — not on ColdFire, but ROR is */
+            /* ROL: not on ColdFire, but ROR is */
             cf_exception(cpu, CF_VEC_ILLEGAL);
             return;
         } else {
@@ -2099,7 +2099,7 @@ static void exec_groupE(cf_cpu *cpu, uint16_t op)
         /* X not affected by rotate */
         break;
 
-    default: /* ROX — not typically on ColdFire */
+    default: /* ROX: not typically on ColdFire */
         cf_exception(cpu, CF_VEC_ILLEGAL);
         return;
     }
@@ -2340,7 +2340,7 @@ static void exec_groupF(cf_cpu *cpu, uint16_t op)
         break;
     }
 
-    case 3: { /* FMOVE FPn → <ea> (register to memory) */
+    case 3: { /* FMOVE FPn -> <ea> (register to memory) */
         int ea_mode = (op >> 3) & 7;
         int ea_reg = op & 7;
         int dst_fmt = (ext >> 10) & 7;
@@ -2576,7 +2576,7 @@ int cf_step(cf_cpu *cpu)
         /* Check for BTST/BCHG/BCLR/BSET with register bit number */
         /* These are: 0000 rrr1 xx eee rrr (xx = 00 BTST, 01 BCHG, 10 BCLR, 11 BSET) */
         if (op & 0x0100) {
-            /* MOVEP (0000 rrr1 xx 001 rrr) not on ColdFire — no conflict */
+            /* MOVEP (0000 rrr1 xx 001 rrr) not on ColdFire: no conflict */
             exec_bit_reg(cpu, op);
         } else {
             exec_group0(cpu, op);
