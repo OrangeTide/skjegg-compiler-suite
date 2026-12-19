@@ -564,9 +564,54 @@
           "    return 0;\n" +
           "}\n"
       }
+    },
+    kobold: {
+      label: "Kobold Pascal", ext: "kp", compiler: "skj-kpc.wasm", tool: "skj-kpc",
+      link: true,
+      // The Kobold runtime: a force-linked start object (kp_start.o, which carries
+      // main and enters the compiled program) plus the runtime archive
+      // (rt/kp.a.gz) the linker pulls strings, arrays, maps, ARC, the guest heap,
+      // console I/O, and the bundled libc from on demand.
+      runtime: [{ url: "rt/kp_start.o", name: "kp_start.o" }],
+      archive: "rt/kp.a.gz",
+      docs: [{ title: "Kobold language", href: "../languages/kobold/kobold.html" },
+             { title: "Kobold tutorial", href: "../languages/kobold/kp-tutorial.html" },
+             { title: "Kobold guide", href: "../languages/kobold/kp-guide.html" }],
+      note: "Kobold compiles to a WebAssembly object, linked against its runtime " +
+            "(records, maps, strings, dynamic arrays, and console I/O all work). " +
+            "Coroutines (start/bind/yield) are not supported on the WASM target yet.",
+      samples: {
+        "Hello": "program hello;\nbegin\n  WriteLn('Hello from Kobold!');\nend.\n",
+        "Factorial": "program fact;\nvar i, f: Integer;\nbegin\n  f := 1;\n" +
+          "  for i := 1 to 6 do\n  begin\n    f := f * i;\n" +
+          "    WriteLn(i, '! = ', f);\n  end;\nend.\n",
+        "FizzBuzz": "program fizzbuzz;\nvar i: Integer;\nbegin\n" +
+          "  for i := 1 to 15 do\n  begin\n" +
+          "    if (i mod 15) = 0 then WriteLn('FizzBuzz')\n" +
+          "    else if (i mod 3) = 0 then WriteLn('Fizz')\n" +
+          "    else if (i mod 5) = 0 then WriteLn('Buzz')\n" +
+          "    else WriteLn(i);\n  end;\nend.\n",
+        "Records and maps": "{ A record, a dynamic array, and a string-keyed map. }\n" +
+          "program shapes;\n" +
+          "type Point = record x, y: Integer; end;\n" +
+          "var p: Point;\n" +
+          "    squares: array of Integer;\n" +
+          "    tally: map of Integer;\n" +
+          "    i: Integer;\n" +
+          "begin\n" +
+          "  p.x := 3; p.y := 4;\n" +
+          "  WriteLn('point ', p.x, ',', p.y);\n" +
+          "  SetLength(squares, 5);\n" +
+          "  for i := 0 to 4 do squares[i] := i * i;\n" +
+          "  WriteLn('squares[4] = ', squares[4]);\n" +
+          "  tally['apples'] := 6;\n" +
+          "  tally['pears'] := 2;\n" +
+          "  WriteLn('fruit = ', tally['apples'] + tally['pears']);\n" +
+          "end.\n"
+      }
     }
   };
-  var LANG_ORDER = ["scheme", "pascal", "basic", "moo", "c"];
+  var LANG_ORDER = ["scheme", "pascal", "basic", "moo", "c", "kobold"];
 
   // Multi-file projects: a named set of sources the page compiles and links in
   // the browser. The sources come from a gzipped bundle (same JSON shape as a

@@ -6,6 +6,36 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.76.0
+
+Kobold joins the browser playground. The Kobold compiler now targets
+WebAssembly, so a `.kp` program compiles and runs in the playground alongside C,
+TinScheme, Pascal, BASIC, and MooScript. Two integer bugs that only strict
+WebAssembly validation exposed are fixed along the way.
+
+#### Added
+- Kobold targets WebAssembly, composed the usual way from the Kobold front end,
+  the shared IR, and the existing shared WebAssembly back end, with no
+  language-specific code generator. `skj-kpc-wasm` is the native cross compiler
+  and `skj-kpc.wasm` is the in-browser compiler; both emit a relocatable
+  WebAssembly object that `skj-ld-wasm` links against the Kobold runtime
+  (`rt/kp.a` plus a start object). Records, maps, strings, dynamic arrays,
+  `Int64`, and console I/O all work. Coroutines (`start`, `bind`, `yield`) are
+  not yet supported on this target and are refused at compile time with a clear
+  message; they wait on the WasmFX stack-switching proposal.
+- Kobold in the browser playground: pick "Kobold Pascal", edit a `.kp` program,
+  and compile and run it entirely client side, with syntax highlighting and links
+  to the Kobold manual for online help. The `check-kp-wasm` target runs the
+  Kobold WebAssembly corpus, and `check-playground-selfhost` now covers Kobold
+  through the same pipeline the browser uses.
+
+#### Fixed
+- `Inc`, `Dec`, `Succ`, and `Pred` on an `Int64` value added a 32-bit step to a
+  64-bit value. On the native backends this silently dropped the high half once
+  the value passed two billion; on WebAssembly it produced an invalid module. The
+  step is now widened to 64 bits, so these operate on the whole `Int64` on every
+  target. The bug was present in both the Pascal and the Kobold front ends.
+
 ### 0.75.0
 
 The BASIC dialect's vectors and maps move onto a reclaiming heap, and a local

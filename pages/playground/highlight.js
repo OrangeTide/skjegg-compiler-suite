@@ -49,6 +49,20 @@
         "UNTIL VAL VALINT VECTOR WAIT WHEN WHILE ZERO"
     ).split(" "));
 
+    // Kobold Pascal is case-insensitive (set stored upper-case).  Reserved words
+    // from doc/languages/kobold/kp-grammar.md, plus the common predefined type and
+    // value identifiers and the contextual keywords (out/cdecl/name/read/write/
+    // fails/export/exit/fail) that read as keywords in ordinary code.
+    var KP_KW = set((
+        "and array as begin bind break buffer case cdecl const continue div do " +
+        "downto else end error exit export external fail fails for forward function " +
+        "goto if implement implementation in interface label map mod name nil not " +
+        "of or out procedure program property read readln record reexport ref " +
+        "release repeat set shared shl shr slice start string then to type unit " +
+        "until uses var while with write writeln yield " +
+        "integer real boolean char true false process"
+    ).toUpperCase().split(" "));
+
     var MOO_KW = set((
         "verb endverb func endfunc var const if elseif else endif for in while " +
         "endfor endwhile break continue return defer enddefer interface " +
@@ -67,6 +81,8 @@
                   kw: C_KW, ci: false, pre: /^[ \t]*#[^\n]*/ },
         pascal: { linec: ["//"], blockc: [["{", "}"], ["(*", "*)"]], quotes: ["'"],
                   kw: PAS_KW, ci: true, pre: null },
+        kobold: { linec: ["//"], blockc: [["{", "}"], ["(*", "*)"]], quotes: ["'"],
+                  kw: KP_KW, ci: true, pre: null },
         basic:  { linec: ["'"], blockc: [], quotes: ['"'],
                   kw: BAS_KW, ci: true, pre: null, remword: "REM" },
         moo:    { linec: ["//"], blockc: [["/*", "*/"]], quotes: ['"'],

@@ -90,22 +90,29 @@ self.onmessage = function (ev) {
 
     var stderr = "";
     var runtime = msg.runtime || [];
-    // The runtime inputs come either as one gzipped ar archive (one fetch, the
-    // linker pulls what it needs) or as a list of individually-served objects.
-    var rtsPromise = msg.archive
-        ? Promise.resolve(getArchive(msg.archive)).then(function (ar) {
-              return [{ name: archiveName(msg.archive), bytes: ar }];
-          })
-        : Promise.all(runtime.map(function (rt) {
-              // a runtime input is either inline bytes (a staged unit archive the
-              // page already fetched and gunzipped) or a url the worker fetches
+    // The runtime inputs are a list of individually-served objects (each a url
+    // the worker fetches, or inline bytes the page already fetched and
+    // gunzipped), plus optionally one gzipped ar archive (msg.archive) the linker
+    // pulls members from on demand.  A language may use either or both: C ships
+    // only its libc archive, Pascal only loose objects, and Kobold a force-linked
+    // start object (which carries main) alongside its runtime archive.  The
+    // archive goes last so the loose objects' symbols win and it resolves only
+    // what is left.
+    var rtsPromise = Promise.all(runtime.map(function (rt) {
               if (rt.bytes)
                   return Promise.resolve({ name: rt.name,
                                            bytes: new Uint8Array(rt.bytes) });
               return Promise.resolve(getBytes(rt.url)).then(function (b) {
                   return { name: rt.name, bytes: b };
               });
-          }));
+          })).then(function (rts) {
+              if (!msg.archive)
+                  return rts;
+              return Promise.resolve(getArchive(msg.archive)).then(function (ar) {
+                  return rts.concat([{ name: archiveName(msg.archive),
+                                       bytes: ar }]);
+              });
+          });
 
     Promise.all([Promise.resolve(getModule(msg.linkerUrl)), rtsPromise])
       .then(function (res) {

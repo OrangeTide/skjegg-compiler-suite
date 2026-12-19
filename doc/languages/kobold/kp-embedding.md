@@ -5,10 +5,11 @@ It works out the whole process, from getting a compiled module to calling into i
 and back. For the exact value and call ABI it builds on, see `kp-abi.md`; for the
 module format, `kp-module-format.md`.
 
-Kobold Pascal is split in two. The front end (`kpcom`) turns Pascal source into a
-KPM1 module, a portable image of the intermediate representation. The backend is a
-small C library, `libkobold.a`, that loads a module, JITs it to native code
-(x86-64 or AArch64), and runs it in the host process. A host embeds the backend; the front end is a
+Kobold Pascal is split in two. The front end (`kpcom`) turns Kobold source into a
+KPM1 module, an image of the intermediate representation bound to one target
+architecture. The backend is a small C library, `libkobold.a`, that loads a
+module, JITs it to native code (x86-64, AArch64, or RV32), and runs it in the host
+process. A host embeds the backend; the front end is a
 build-time or optional runtime tool, not something the host links.
 
 ## What you need
@@ -33,7 +34,8 @@ cc -Isrc host.c build/libkobold.a -lm -o host
 
 ## Getting a module
 
-A module is the KPM1 image the backend loads. There are two ways to get one.
+A module is the KPM1 image the backend loads, built for the backend's target
+architecture. There are two ways to get one.
 
 **Ahead of time.** Compile a source file with the front end and ship the result:
 

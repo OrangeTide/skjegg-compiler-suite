@@ -1,0 +1,10 @@
+program strs;
+var s: string;
+    i: Integer;
+begin
+  s := 'Hello, ' + 'Kobold';
+  WriteLn(s);
+  WriteLn('length = ', Length(s));
+  for i := 1 to Length(s) do
+    if s[i] = 'o' then WriteLn('o at ', i);
+end.
