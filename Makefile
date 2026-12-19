@@ -646,6 +646,14 @@ PLAYGROUND_RT := build/wasm-selfhost/rt/pascal_rt.o build/wasm-selfhost/rt/wasi_
 ## / playground name it, so the prerequisite list does not expand empty on a
 ## clean checkout (a prerequisite list expands as make reads the target's line).
 CC_PLAYGROUND_RT := $(patsubst %.c,build/wasm-selfhost/rt/c/%.o,$(notdir $(WASM_LIBC_SRCS)))
+## The Kobold WASM compiler (skj-kpc.wasm) and the Kobold runtime archive
+## (rt/kp.a) link against the same libc object set, without the two graphics
+## objects CC_PLAYGROUND_RT adds.  Defined here, before the skj-kpc.wasm rule
+## names it as a prerequisite, so that list is non-empty on a clean checkout (a
+## prerequisite list expands as make reads the target's line; a definition down
+## by the rule itself would expand empty there and skip building the objects,
+## leaving skj-ar to fail on the missing rt/c/*.o).
+KP_WASM_LIBC_OBJS := $(patsubst %.c,build/wasm-selfhost/rt/c/%.o,$(notdir $(WASM_LIBC_SRCS)))
 ## The shared software framebuffer (runtime/skjgfx.c, used through <skjgfx.h>)
 ## and the Canvas-2D engine over it (runtime/canvas2d.c, <canvas2d.h>) are
 ## archived with the C runtime; the linker pulls them only when a program draws.
@@ -6051,7 +6059,8 @@ build/wasm-selfhost/rt/c/%.o: runtime/%.c build/skj-cc-wasm | build
 ## directly, the way pascal_rt.o is.  kp.a carries the rest, pulled on demand.
 KP_RT_WASM_CORE := kobold/str_core.c kobold/str_fmt.c kobold/dynarr.c kobold/map.c \
                    kobold/kp_io.c libc/numfmt.c kobold/rt_wasm.c
-KP_WASM_LIBC_OBJS := $(patsubst %.c,build/wasm-selfhost/rt/c/%.o,$(notdir $(WASM_LIBC_SRCS)))
+## KP_WASM_LIBC_OBJS is defined up beside CC_PLAYGROUND_RT, before the
+## skj-kpc.wasm rule that names it as a prerequisite.
 KP_WASM_CFLAGS := -DKP_FREESTANDING -DKP_REAL=double -DSKJ_LIBC_FLOAT \
                   -Iir -Ibackend -Ikobold -Iinclude -Ilibc -Iruntime
 build/wasm-selfhost/rt/kp_start.o: kobold/aot_wasm.c $(KP_HDRS) build/skj-cc-wasm | build

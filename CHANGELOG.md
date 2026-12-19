@@ -6,6 +6,20 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.76.1
+
+A packaging fix for the browser playground. The 0.76.0 build worked
+interactively but failed from a clean checkout, which is how the site is
+published, so the playground on the web did not pick up Kobold.
+
+#### Fixed
+- The browser playground failed to build from a clean tree because the Kobold
+  WebAssembly compiler named its libc objects as a prerequisite before the
+  variable that lists them was defined, so those objects went unbuilt and the
+  archive step failed. The list is now defined before it is used, matching the
+  other playground runtime lists. An interactive build was unaffected, which is
+  why the local release gate missed it and the clean publish build caught it.
+
 ### 0.76.0
 
 Kobold joins the browser playground. The Kobold compiler now targets
