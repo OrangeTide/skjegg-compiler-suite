@@ -6,6 +6,30 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.78.0
+
+skjegg gains a second WebAssembly runtime: `cwasm`, a compact interpreter for
+the WASM the toolkit emits. Running a module under both cwasm and `wasmtime` and
+comparing the two surfaces bugs in the compiler and in the interpreter. Two test
+lanes use it, neither in the default gate yet.
+
+#### Added
+- `cwasm`, an in-tree WebAssembly 1.0 interpreter (`emu/cwasm.c`). It runs a
+  WASI `_start`, invokes a named export with scalar arguments, or lists a
+  module's imports and exports with their signatures. The WASI surface is a
+  stdio subset: arguments, environment, clocks, random, and the file-descriptor
+  read, write, seek, and close calls.
+- `make check-cwasm` runs the C compiler corpus under both cwasm and wasmtime
+  and requires the two to agree on exit code and output, then checks the agreed
+  result against the test fixture. A disagreement is a compiler or interpreter
+  bug; a result both runtimes share but the fixture rejects is a codegen bug the
+  reference runtime tolerated.
+- `make check-cwasm-fuzz` turns random bytes into valid modules with
+  `wasm-tools smith`, constrained to cwasm's scope, and runs every export under
+  both runtimes. A value difference, or wasmtime trapping where cwasm returns, is
+  a real bug. Float results are compared on their bits, so the two runtimes'
+  differing text does not matter and a NaN counts as one value.
+
 ### 0.77.0
 
 The C compiler gains the GNU `__attribute__` extensions a kernel-style source

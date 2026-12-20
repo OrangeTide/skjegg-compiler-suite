@@ -536,6 +536,40 @@ check-cc-wasm: build/skj-cc-wasm build/skj-ld-wasm | build
 	 WASMTIME="$(WASMTIME)" OUTDIR="$(CURDIR)/build/cc-wasm" \
 	 EXCLUDE="$(CC_WASM_EXCLUDE)" sh tests/run-cc-wasm-tests.sh
 
+## check-cwasm: differential-test the in-tree cwasm interpreter against wasmtime
+## over the C compiler's own WASM output.  Each module in the cc corpus runs
+## under both runtimes; cwasm must agree with wasmtime (the differential), and
+## the agreed result must match the test's fixture (the oracle).  A disagreement
+## points at a cwasm bug or at a compiler bug wasmtime tolerated.  This is not in
+## the default gate: cwasm is a prototype, and the lane needs both wasmtime and
+## build/cwasm (it skips cleanly when either is missing).  The excludes are the
+## cc tests the WASM backend does not build (CC_WASM_EXCLUDE), the same set the
+## wasmtime cc lane skips.
+PHONY += check-cwasm
+check-cwasm: build/cwasm build/skj-cc-wasm build/skj-ld-wasm | build
+	@CCBIN="$(CURDIR)/build/skj-cc-wasm" LD="$(CURDIR)/build/skj-ld-wasm" \
+	 WASMTIME="$(WASMTIME)" CWASM="$(CURDIR)/build/cwasm" \
+	 OUTDIR="$(CURDIR)/build/cwasm-diff" \
+	 EXCLUDE="$(CC_WASM_EXCLUDE)" sh tests/run-cwasm-diff.sh
+
+## check-cwasm-fuzz: fuzz random modules against wasmtime to find cwasm bugs.
+## wasm-tools smith turns random bytes into a valid module, constrained to
+## cwasm's scope: WASM 1.0 core plus the two proposals cwasm implements
+## (sign-extension ops and saturating float-to-int), every other post-MVP
+## proposal disabled, and no imports.  Floats are included, with NaNs
+## canonicalized so both runtimes agree on a NaN and float results compared
+## bitwise by floatcmp.  Every export runs under both cwasm and wasmtime.  A value
+## difference, or wasmtime trapping where cwasm returns, is a real bug; cwasm
+## trapping where wasmtime returns is usually cwasm's lower call-depth limit and
+## is only a warning.  Findings save their generating seed under build/cwasm-fuzz
+## so they replay.  COUNT sets the module count (default 500).  Not in the
+## default gate; needs wasmtime and wasm-tools and skips cleanly without them.
+PHONY += check-cwasm-fuzz
+check-cwasm-fuzz: build/cwasm build/floatcmp | build
+	@WASMTIME="$(WASMTIME)" CWASM="$(CURDIR)/build/cwasm" \
+	 FLOATCMP="$(CURDIR)/build/floatcmp" \
+	 OUTDIR="$(CURDIR)/build/cwasm-fuzz" sh tests/run-cwasm-fuzz.sh
+
 ## check-bc-wasm: the BASIC corpus on WASM.  Each tests/basic_t*.bas is compiled
 ## by skj-bc-wasm to a relocatable object, linked by skj-ld-wasm against the
 ## BASIC runtime (basic_rt.o) and the bump arena (arena_wasm.o, the WASM stand-in
@@ -3098,6 +3132,17 @@ endif
 
 build/skj-run: $(EMU_SRC) $(EMU_HDR) dwarf/dwread.h build/version.h | build
 	$(CC) $(CFLAGS) $(EMU_FLAGS) -Iemu -o $@ $(EMU_SRC) -lm $(EMU_LDLIBS)
+
+## cwasm: a compact WASM 1.0 interpreter with a stdio WASI subset, built as a
+## standalone command-line runtime.  It is a second, independent runtime for the
+## WASM the toolkit emits, used to cross-check wasmtime (see check-cwasm).
+build/cwasm: emu/cwasm.c emu/cwasm.h | build
+	$(CC) $(CFLAGS) -DSTAND_ALONE -Iemu -o $@ emu/cwasm.c -lm
+
+## floatcmp: a bitwise comparator for two textual IEEE values, used by the cwasm
+## fuzz lane to compare float results that the two runtimes format differently.
+build/floatcmp: tests/floatcmp.c | build
+	$(CC) $(CFLAGS) -o $@ tests/floatcmp.c -lm
 
 ## macOS (and other non-Linux hosts): skj-run is portable C.  The host-varying
 ## facilities (confined opens, directory enumeration, clock, sleep, random) sit
