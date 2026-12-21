@@ -303,11 +303,12 @@ struct node {
    proc (a code pointer carrying its own scalar parameter signature). */
 enum bmi_class {
     BMI_VOID, BMI_I8, BMI_I16, BMI_I32, BMI_I64,
-    BMI_F32, BMI_F64, BMI_STR, BMI_HANDLE, BMI_PROCVAL
+    BMI_F32, BMI_F64, BMI_STR, BMI_HANDLE, BMI_PROCVAL, BMI_RECORD
 };
 enum bmi_kind { BMI_CONST, BMI_TYPE, BMI_FUNC, BMI_PROC };
 
 #define BMI_MAXPARAM 16
+#define BMI_MAXFIELD 32
 
 struct bmi_sym {
     int             kind;                 /* a bmi_kind */
@@ -315,7 +316,9 @@ struct bmi_sym {
     char           *link;                 /* object symbol (func/proc) */
     long            cval;                  /* BMI_CONST value */
     int             ret;                  /* BMI_FUNC return class */
-    char           *ret_type;             /* opaque type name when ret==BMI_HANDLE */
+    char           *ret_type;             /* type name when ret is BMI_HANDLE (an
+                                             opaque type) or BMI_RECORD (a by-value
+                                             record), else NULL */
     int             nparam;               /* BMI_FUNC/BMI_PROC */
     int             param[BMI_MAXPARAM];  /* parameter classes */
     char           *param_type[BMI_MAXPARAM]; /* opaque type name when the param
@@ -326,6 +329,20 @@ struct bmi_sym {
                                                    params the procedure value takes */
     int             param_proc[BMI_MAXPARAM][BMI_MAXPARAM]; /* those scalar
                                                    classes, when BMI_PROCVAL */
+    /* BMI_TYPE with is_record set: a transparent record layout (its fields in
+       declaration/flattened order), so an importer can return it by value. An
+       opaque BMI_TYPE leaves these zero. */
+    int             is_record;
+    int             rec_size;
+    int             rec_align;
+    int             rec_nf;
+    char           *rec_fname[BMI_MAXFIELD];
+    int             rec_fcls[BMI_MAXFIELD];   /* a bmi_class per field */
+    int             rec_fref[BMI_MAXFIELD];   /* 1 = a REF field (a pointer) */
+    int             rec_foff[BMI_MAXFIELD];   /* byte offset */
+    char           *rec_ftarget[BMI_MAXFIELD]; /* a REF-record field's target type
+                                                  name (rec_fcls BMI_HANDLE), else
+                                                  NULL */
     struct bmi_sym *next;
 };
 
@@ -338,6 +355,20 @@ struct bmi {
 
 /* Write a module's interface, derived from its AST, as a .bmi member. */
 void        bmi_write(FILE *out, struct node *prog);
+
+/* A record type's computed layout, for bmi_write to export transparently. These
+   query the rec table lower_program has already built. basic_rec_index returns
+   the rec index for a type name (or -1 if unknown); basic_rec_opaque tells an
+   opaque exported TYPE (no transparent layout) from a plain record. The field
+   query returns, for field i, its name, its bmi_class, whether it is a REF field,
+   its byte offset, and a REF-record field's target type name (else NULL). */
+int         basic_rec_index(const char *name);
+int         basic_rec_opaque(int ri);
+int         basic_rec_size(int ri);
+int         basic_rec_align(int ri);
+int         basic_rec_nfields(int ri);
+void        basic_rec_field_info(int ri, int i, const char **name, int *cls,
+                                 int *isref, int *offset, const char **target);
 
 /* Parse .bmi text into a struct bmi (arena-allocated), or die on a malformed
    member. name is for diagnostics. */

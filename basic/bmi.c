@@ -17,7 +17,8 @@
 /* ---- value classes ---- */
 
 static const char *const class_name[] = {
-    "void", "i8", "i16", "i32", "i64", "f32", "f64", "str", "handle", "proc"
+    "void", "i8", "i16", "i32", "i64", "f32", "f64", "str", "handle", "proc",
+    "record"
 };
 
 static const char *
@@ -94,6 +95,61 @@ write_sig(FILE *out, struct node *params, int is_ext)
     fputs(")", out);
 }
 
+/* Emit a record type's transparent layout, so an importer can return it by
+   value: its size, alignment, field count, then each field as
+   "<name> <class> <isref> <offset>" with a REF-record field's target type name
+   appended (its class is "handle"). The layout is queried from the rec table
+   lower_program built. */
+static void
+write_rec_type(FILE *out, const char *name)
+{
+    int ri = basic_rec_index(name), i, nf;
+
+    if (ri < 0)
+        die("bmi_write: no layout for the record type '%s'", name);
+    nf = basic_rec_nfields(ri);
+    fprintf(out, ".type %s record %d %d %d", name, basic_rec_size(ri),
+            basic_rec_align(ri), nf);
+    for (i = 0; i < nf; i++) {
+        const char *fn, *tgt;
+        int cls, isref, off;
+        basic_rec_field_info(ri, i, &fn, &cls, &isref, &off, &tgt);
+        fprintf(out, " %s %s %d %d", fn, class_to_str(cls), isref, off);
+        if (cls == BMI_HANDLE)
+            fprintf(out, " %s", tgt);
+    }
+    fputc('\n', out);
+}
+
+/* An exported FN that returns a transparent record by value needs that record's
+   layout exported too, even if the type was not itself an EXPORT. Emit each such
+   return type once, ahead of the routines that name it. */
+static void
+write_record_returns(FILE *out, struct node *prog)
+{
+    const char *seen[64];
+    int nseen = 0;
+    struct node *s;
+
+    for (s = prog->a; s; s = s->next) {
+        int ri, i, dup = 0;
+        if (!s->is_export || s->kind != N_FN || s->recv || s->link)
+            continue;
+        if (s->op != TY_DECL_RECORD)
+            continue;
+        ri = basic_rec_index(s->sval);
+        if (ri < 0 || basic_rec_opaque(ri))    /* opaque returns cross as handles */
+            continue;
+        for (i = 0; i < nseen; i++)
+            if (strcmp(seen[i], s->sval) == 0) { dup = 1; break; }
+        if (dup)
+            continue;
+        if (nseen < (int)(sizeof(seen) / sizeof(seen[0])))
+            seen[nseen++] = s->sval;
+        write_rec_type(out, s->sval);
+    }
+}
+
 void
 bmi_write(FILE *out, struct node *prog)
 {
@@ -107,6 +163,8 @@ bmi_write(FILE *out, struct node *prog)
             SKJ_LP64 ? "lp64" : "ilp32",
             SKJ_BIG_ENDIAN ? "big" : "little");
     fprintf(out, ".module %s\n", prog->name);
+
+    write_record_returns(out, prog);
 
     for (s = prog->a; s; s = s->next) {
         if (!s->is_export)
@@ -126,11 +184,17 @@ bmi_write(FILE *out, struct node *prog)
                 break;
             fprintf(out, ".func %s link %s ", s->name, s->link ? s->link : s->name);
             write_sig(out, s->a, s->link != NULL);
-            if (s->op == TY_DECL_RECORD)        /* a named opaque handle return */
-                fprintf(out, " -> handle %s\n", s->sval);
-            else
+            if (s->op == TY_DECL_RECORD) {
+                /* an opaque TYPE returns as a handle; a transparent record
+                   returns by value, naming the type whose layout is exported */
+                int ri = basic_rec_index(s->sval);
+                fprintf(out, " -> %s %s\n",
+                        (ri >= 0 && !basic_rec_opaque(ri)) ? "record" : "handle",
+                        s->sval);
+            } else {
                 fprintf(out, " -> %s\n",
                         class_to_str(decl_to_class_ext(s->op, s->link != NULL)));
+            }
             break;
         case N_PROC:
             if (s->ival && !s->link)
@@ -281,6 +345,9 @@ read_sig(struct bmi_lex *lx, struct arena *a, struct bmi_sym *sym, int want_ret)
         if (sym->ret == BMI_HANDLE)
             sym->ret_type =
                 read_ident(lx, a, "an opaque type name after 'handle'");
+        if (sym->ret == BMI_RECORD)
+            sym->ret_type =
+                read_ident(lx, a, "a record type name after 'record'");
     }
 }
 
@@ -362,9 +429,40 @@ bmi_read(struct arena *a, const char *text, size_t len, const char *name)
             struct bmi_sym *s = arena_zalloc(a, sizeof(*s));
             s->kind = BMI_TYPE;
             s->name = read_ident(&lx, a, "a type name");
-            bmi_tok(&lx, &t, &n);        /* "handle" */
-            if (!tok_is(t, n, "handle"))
-                die("%s:%d: an exported .type must be a handle", lx.name, lx.line);
+            bmi_tok(&lx, &t, &n);        /* "handle" or "record" */
+            if (tok_is(t, n, "handle")) {
+                /* an opaque exported type: no layout */
+            } else if (tok_is(t, n, "record")) {
+                /* a transparent record layout: size align nf, then each field as
+                   "<name> <class> <isref> <offset>" (a "handle" field adds its
+                   target type name) */
+                int i;
+                s->is_record = 1;
+                bmi_tok(&lx, &t, &n); s->rec_size = (int)tok_long(&lx, t, n);
+                bmi_tok(&lx, &t, &n); s->rec_align = (int)tok_long(&lx, t, n);
+                bmi_tok(&lx, &t, &n); s->rec_nf = (int)tok_long(&lx, t, n);
+                if (s->rec_nf < 0 || s->rec_nf > BMI_MAXFIELD)
+                    die("%s:%d: bad field count in a .type record",
+                        lx.name, lx.line);
+                for (i = 0; i < s->rec_nf; i++) {
+                    s->rec_fname[i] = read_ident(&lx, a, "a record field name");
+                    bmi_tok(&lx, &t, &n);
+                    s->rec_fcls[i] = class_from_str(t, n);
+                    if (s->rec_fcls[i] < 0)
+                        die("%s:%d: bad field class in a .type record",
+                            lx.name, lx.line);
+                    bmi_tok(&lx, &t, &n);
+                    s->rec_fref[i] = (int)tok_long(&lx, t, n);
+                    bmi_tok(&lx, &t, &n);
+                    s->rec_foff[i] = (int)tok_long(&lx, t, n);
+                    if (s->rec_fcls[i] == BMI_HANDLE)
+                        s->rec_ftarget[i] =
+                            read_ident(&lx, a, "a REF-record field's target type");
+                }
+            } else {
+                die("%s:%d: an exported .type must be 'handle' or 'record'",
+                    lx.name, lx.line);
+            }
             *tail = s; tail = &s->next;
             expect_eol(&lx);
         } else if (tok_is(t, n, ".func") || tok_is(t, n, ".proc")) {

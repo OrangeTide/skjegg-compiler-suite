@@ -6,6 +6,31 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.80.0
+
+BASIC's typed references reach the rest of the language. A `REF` to a scalar now
+works as a record field and as a `VECTOR` or `MAP` element, `FOR EACH` walks a
+vector of references and a map, a function returns a record by value, and a
+function returns a `REF` to a scalar. Verified on all five native backends.
+
+#### Added
+- A `REF` to a scalar is allowed as a record field, with the same auto-deref on
+  use, reseat on a `REF`, `@`, `NEW`, or `0` assignment, and write-through on a
+  scalar assignment that a `REF` variable already has.
+- `VECTOR OF REF <scalar>` and `MAP OF REF <scalar>`, with auto-deref, reseat,
+  write-through, identity compare, and `APPEND`.
+- `FOR EACH` over a vector of references: a `REF`-record element binds the loop
+  variable as a handle, a `REF`-scalar element binds it by value and writes back
+  through the element after the body.
+- `FOR EACH v IN m` and `FOR EACH k, v IN m` over a map, with an optional
+  read-only key variable.
+- A function or method returns a record by value, through a caller-allocated
+  hidden result pointer, so `make(1, 2).x` and `obj.method().field` work.
+- A module that exports a record-returning function auto-exports that record's
+  layout in its `.bmi` interface, so an importer receives the record by value
+  with no new export syntax.
+- A function returns a `REF` to a scalar.
+
 ### 0.79.0
 
 The shared low-level runtime gets a neutral name. BASIC and MooScript both

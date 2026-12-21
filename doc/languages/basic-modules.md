@@ -95,6 +95,13 @@ language, depends on field offsets, so nothing has to reconcile layouts between
 languages. Inside the module the type is an ordinary BASIC record with real
 fields; only the exported surface is a handle.
 
+The one exception is a record returned **by value**. An `FN` whose return type
+is a plain (non-opaque) record exports that record's layout in the `.bmi`, so an
+importer can allocate the result, read its fields, and chain. Such a type is
+transparent by nature: the caller must know its size and offsets. Use an opaque
+`EXPORT TYPE` with accessors when you want the layout hidden, and a by-value
+record return when you want a small aggregate the importer reads directly.
+
 ## Importing
 
 A program brings a module's exports into scope with either Modula-2 form:
@@ -202,16 +209,26 @@ symbol names case-sensitive.
   the wrong width or endianness rather than miscompiling a call. A module is per
   target, so a project builds `libgeom-rv32.a`, `libgeom-x86-64.a`, and so on.
 - `.module <Name>` gives the name used for qualified import.
-- Value classes are primitives, an opaque handle, or a procedure value: `void`,
-  `i8` `i16` `i32` `i64`, `f32` `f64`, `str` (a BASIC string handle),
-  `handle <Type>` (an opaque exported type), and `proc ( <class>... )` (a
+- Value classes are primitives, an opaque handle, a by-value record, or a
+  procedure value: `void`, `i8` `i16` `i32` `i64`, `f32` `f64`, `str` (a BASIC
+  string handle), `handle <Type>` (an opaque exported type), `record <Type>` (a
+  transparent record returned by value, see below), and `proc ( <class>... )` (a
   `PROC(...)` procedure value, carrying its own scalar parameter signature).
   BASIC's own types map on as `INT` to `i64`, `BYTE` to `i8`, `FLOAT` to `f64`,
   `STRING` to `str`, an opaque `TYPE` to `handle <Type>`, and `PROC(...)` to
-  `proc ( ... )`. There are no by-value records or arrays in a signature;
-  aggregates cross as a handle with accessors. A procedure value's own
-  parameters keep their native widths, so `INT` is `i64` inside a `proc` class
-  even on an `EXTERNAL` routine.
+  `proc ( ... )`. A record argument still crosses as a handle; only an `FN`
+  return may be a by-value record. A procedure value's own parameters keep their
+  native widths, so `INT` is `i64` inside a `proc` class even on an `EXTERNAL`
+  routine.
+- A by-value record return names a transparent type, written `record <Type>`,
+  whose layout the module exports as a `.type <Type> record <size> <align> <nf>`
+  line followed by `<nf>` fields, each `<name> <class> <isref> <offset>` (a
+  REF-record field's class is `handle` and its target type name follows). The
+  importer rebuilds the record from that layout, so it can allocate the result,
+  read its fields, and chain. The layout is exported automatically for any
+  record type that is the by-value return of an exported `FN`, even when the type
+  itself was not an `EXPORT`; this is the one place a module's record layout
+  crosses the boundary (an opaque `EXPORT TYPE` never does).
 - A handle names its opaque type, written `handle <Type>`, where `<Type>` is a
   `.type` declared in the same `.bmi`. The name makes the handle nominally typed:
   the importer rejects a call, assignment, or return that mixes two opaque types,

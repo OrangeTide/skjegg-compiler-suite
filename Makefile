@@ -3718,7 +3718,7 @@ PHONY += FORCE
 FORCE:
 
 PHONY += check
-check: build/skj-mooc build/skj-pc build/skj-bc $(SCM_TESTS:tests/%.scm=build/%) $(MOO_TESTS:tests/%.moo=build/%) $(MOO_TOY_TESTS:tests/%.moo=build/%) $(PAS_TESTS_NOFLOAT:tests/%.pas=build/%) $(BAS_TESTS_CF:tests/%.bas=build/%) test-basic-bmi test-basic-module test-basic-import test-basic-import-qual test-basic-opaque test-basic-opaque-qual test-basic-external test-basic-handle-types test-basic-proc-errors test-basic-ref-errors test-basic-data-errors test-basic-example test-basic-heap test-pc-units test-pc-gc-sections
+check: build/skj-mooc build/skj-pc build/skj-bc $(SCM_TESTS:tests/%.scm=build/%) $(MOO_TESTS:tests/%.moo=build/%) $(MOO_TOY_TESTS:tests/%.moo=build/%) $(PAS_TESTS_NOFLOAT:tests/%.pas=build/%) $(BAS_TESTS_CF:tests/%.bas=build/%) test-basic-bmi test-basic-module test-basic-import test-basic-import-qual test-basic-opaque test-basic-opaque-qual test-basic-recret test-basic-external test-basic-handle-types test-basic-proc-errors test-basic-ref-errors test-basic-data-errors test-basic-example test-basic-heap test-pc-units test-pc-gc-sections
 	@sh tests/run-tests.sh "$(QEMU)"
 
 ## RISC-V per-test rules: tests/<name>.scm -> build/rv/<name>.s -> .o -> binary
@@ -3792,7 +3792,7 @@ $(BAS_RV_BINS): build/rv/%: build/rv/%.o build/rv/start.o build/rv/basic_rt.o bu
 	$(RV_LD) -m elf32lriscv -o $@ build/rv/start.o build/rv/basic_rt.o build/rv/soft64_div.o $<
 
 PHONY += check-rv-bc
-check-rv-bc: build/skj-bc-rv $(BAS_RV_BINS) test-basic-opaque-rv test-basic-opaque-qual-rv
+check-rv-bc: build/skj-bc-rv $(BAS_RV_BINS) test-basic-opaque-rv test-basic-opaque-qual-rv test-basic-recret-rv
 	@sh tests/run-tests.sh "$(QEMU_RV)" build/rv
 
 ## The module system is in the shared front end, so the opaque-TYPE path (an
@@ -3838,6 +3838,31 @@ test-basic-opaque-qual-rv: build/rv/basic_mod_opaque_qual
 	 diff tests/basic_mod_opaque_qual.expected build/rv/basic_mod_opaque_qual.out \
 	    && echo "PASS: basic qualified IMPORT opaque TYPE on rv32 (dotted handle type)"
 
+## Record return-by-value across a module boundary on rv32 (same Shapes module).
+build/rv/basic_mod_recret.s: tests/basic_mod_recret.bas build/skj-bc-rv | build/rv
+	./build/skj-bc-rv --emit-module --meta build/rv/shapes.bmi -o $@ $<
+
+build/rv/basic_mod_recret.o: build/rv/basic_mod_recret.s | build/rv
+	$(RV_AS) $(RV_AS_ARCH) -o $@ $<
+
+build/rv/Shapes.a: build/rv/basic_mod_recret.o build/skj-ar | build/rv
+	sh tests/basic-archive.sh build/skj-ar $@ build/rv/shapes.bmi build/rv/basic_mod_recret.o
+
+build/rv/basic_mod_recret_use.s: tests/basic_mod_recret_use.bas build/rv/Shapes.a build/skj-bc-rv | build/rv
+	./build/skj-bc-rv -I build/rv -o $@ $<
+
+build/rv/basic_mod_recret_use.o: build/rv/basic_mod_recret_use.s | build/rv
+	$(RV_AS) $(RV_AS_ARCH) -o $@ $<
+
+build/rv/basic_mod_recret_use: build/rv/basic_mod_recret_use.o build/rv/start.o build/rv/basic_rt.o build/rv/soft64_div.o build/rv/Shapes.a
+	$(RV_LD) -m elf32lriscv -o $@ build/rv/start.o build/rv/basic_rt.o build/rv/soft64_div.o build/rv/basic_mod_recret_use.o build/rv/Shapes.a
+
+PHONY += test-basic-recret-rv
+test-basic-recret-rv: build/rv/basic_mod_recret_use
+	@$(QEMU_RV) build/rv/basic_mod_recret_use > build/rv/basic_mod_recret_use.out; \
+	 diff tests/basic_mod_recret_use.expected build/rv/basic_mod_recret_use.out \
+	    && echo "PASS: basic module record return-by-value on rv32 (transparent layout)"
+
 ## The same rv32 BASIC ELFs run confined under skj-run, the in-tree sandbox
 ## emulator, with no rebuild: skj-run services the time64 clock/sleep calls
 ## (clock_gettime64/clock_nanosleep) that TIME and WAIT issue, so the binary
@@ -3869,7 +3894,7 @@ $(BAS_X64_BINS): build/x86_64/%: build/x86_64/%.o build/x86_64/start_sysv.o buil
 	$(X64_LD) -m elf_x86_64 -o $@ build/x86_64/start_sysv.o build/x86_64/basic_rt.o build/x86_64/basic_sys.o $<
 
 PHONY += check-x86-64-bc
-check-x86-64-bc: build/skj-bc-x86-64 $(BAS_X64_BINS) test-basic-opaque-x86-64 test-basic-opaque-qual-x86-64 test-basic-ext-x86-64 test-basic-ext-cb-x86-64
+check-x86-64-bc: build/skj-bc-x86-64 $(BAS_X64_BINS) test-basic-opaque-x86-64 test-basic-opaque-qual-x86-64 test-basic-recret-x86-64 test-basic-ext-x86-64 test-basic-ext-cb-x86-64
 	@sh tests/run-tests.sh "$(QEMU_X64)" build/x86_64
 
 ## Opaque-TYPE module path on x86-64 (the .bmi is .target lp64, handles 8 bytes).
@@ -3902,6 +3927,26 @@ test-basic-opaque-qual-x86-64: build/x86_64/basic_mod_opaque_qual
 	@$(QEMU_X64) build/x86_64/basic_mod_opaque_qual > build/x86_64/basic_mod_opaque_qual.out; \
 	 diff tests/basic_mod_opaque_qual.expected build/x86_64/basic_mod_opaque_qual.out \
 	    && echo "PASS: basic qualified IMPORT opaque TYPE on x86-64 (dotted handle type)"
+
+## Record return-by-value across a module boundary on x86-64 (LP64 sret: an
+## 8-byte dest pointer, the record read at the importer's offsets).
+build/x86_64/basic_mod_recret.s: tests/basic_mod_recret.bas build/skj-bc-x86-64 | build/x86_64
+	./build/skj-bc-x86-64 --emit-module --meta build/x86_64/shapes.bmi -o $@ $<
+
+build/x86_64/Shapes.a: build/x86_64/basic_mod_recret.o build/skj-ar | build/x86_64
+	sh tests/basic-archive.sh build/skj-ar $@ build/x86_64/shapes.bmi build/x86_64/basic_mod_recret.o
+
+build/x86_64/basic_mod_recret_use.s: tests/basic_mod_recret_use.bas build/x86_64/Shapes.a build/skj-bc-x86-64 | build/x86_64
+	./build/skj-bc-x86-64 -I build/x86_64 -o $@ $<
+
+build/x86_64/basic_mod_recret_use: build/x86_64/basic_mod_recret_use.o build/x86_64/start_sysv.o build/x86_64/basic_rt.o build/x86_64/basic_sys.o build/x86_64/Shapes.a
+	$(X64_LD) -m elf_x86_64 -o $@ build/x86_64/start_sysv.o build/x86_64/basic_rt.o build/x86_64/basic_sys.o build/x86_64/basic_mod_recret_use.o build/x86_64/Shapes.a
+
+PHONY += test-basic-recret-x86-64
+test-basic-recret-x86-64: build/x86_64/basic_mod_recret_use
+	@$(QEMU_X64) build/x86_64/basic_mod_recret_use > build/x86_64/basic_mod_recret_use.out; \
+	 diff tests/basic_mod_recret_use.expected build/x86_64/basic_mod_recret_use.out \
+	    && echo "PASS: basic module record return-by-value on x86-64 (transparent layout)"
 
 ## EXTERNAL i32 boundary end to end on x86-64: a BASIC program calls C `int`
 ## shims, so the argument narrow and the result widen (sign extension from the
@@ -3945,7 +3990,7 @@ $(BAS_A64_BINS): build/arm64/%: build/arm64/%.o build/arm64/start_aapcs.o build/
 	$(A64_LD) -o $@ build/arm64/start_aapcs.o build/arm64/basic_rt.o build/arm64/basic_sys.o $<
 
 PHONY += check-arm64-bc
-check-arm64-bc: build/skj-bc-arm64 $(BAS_A64_BINS) test-basic-opaque-arm64 test-basic-opaque-qual-arm64
+check-arm64-bc: build/skj-bc-arm64 $(BAS_A64_BINS) test-basic-opaque-arm64 test-basic-opaque-qual-arm64 test-basic-recret-arm64
 	@sh tests/run-tests.sh "$(QEMU_A64)" build/arm64
 
 ## Opaque-TYPE module path on arm64 (the .bmi is .target lp64, handles 8 bytes).
@@ -3978,6 +4023,25 @@ test-basic-opaque-qual-arm64: build/arm64/basic_mod_opaque_qual
 	@$(QEMU_A64) build/arm64/basic_mod_opaque_qual > build/arm64/basic_mod_opaque_qual.out; \
 	 diff tests/basic_mod_opaque_qual.expected build/arm64/basic_mod_opaque_qual.out \
 	    && echo "PASS: basic qualified IMPORT opaque TYPE on arm64 (dotted handle type)"
+
+## Record return-by-value across a module boundary on arm64 (LP64 sret).
+build/arm64/basic_mod_recret.s: tests/basic_mod_recret.bas build/skj-bc-arm64 | build/arm64
+	./build/skj-bc-arm64 --emit-module --meta build/arm64/shapes.bmi -o $@ $<
+
+build/arm64/Shapes.a: build/arm64/basic_mod_recret.o build/skj-ar | build/arm64
+	sh tests/basic-archive.sh build/skj-ar $@ build/arm64/shapes.bmi build/arm64/basic_mod_recret.o
+
+build/arm64/basic_mod_recret_use.s: tests/basic_mod_recret_use.bas build/arm64/Shapes.a build/skj-bc-arm64 | build/arm64
+	./build/skj-bc-arm64 -I build/arm64 -o $@ $<
+
+build/arm64/basic_mod_recret_use: build/arm64/basic_mod_recret_use.o build/arm64/start_aapcs.o build/arm64/basic_rt.o build/arm64/basic_sys.o build/arm64/Shapes.a
+	$(A64_LD) -o $@ build/arm64/start_aapcs.o build/arm64/basic_rt.o build/arm64/basic_sys.o build/arm64/basic_mod_recret_use.o build/arm64/Shapes.a
+
+PHONY += test-basic-recret-arm64
+test-basic-recret-arm64: build/arm64/basic_mod_recret_use
+	@$(QEMU_A64) build/arm64/basic_mod_recret_use > build/arm64/basic_mod_recret_use.out; \
+	 diff tests/basic_mod_recret_use.expected build/arm64/basic_mod_recret_use.out \
+	    && echo "PASS: basic module record return-by-value on arm64 (transparent layout)"
 
 ## Run an ELF under qemu-riscv32 configured to match the rv32.c emulator's ISA.
 ## Usage: make run-rv ELF=build/rv/foo [ARGS='...']
@@ -4065,7 +4129,7 @@ $(BAS_MIPS_BINS): build/mips/%: build/mips/%.o build/mips/start.o build/mips/bas
 	$(MIPS_LD) -o $@ build/mips/start.o build/mips/basic_rt.o build/mips/half.o build/mips/softfloat.o build/mips/soft64_div.o $<
 
 PHONY += check-mips-bc
-check-mips-bc: build/skj-bc-mips $(BAS_MIPS_BINS) test-basic-opaque-mips test-basic-opaque-qual-mips test-basic-ext-mips
+check-mips-bc: build/skj-bc-mips $(BAS_MIPS_BINS) test-basic-opaque-mips test-basic-opaque-qual-mips test-basic-recret-mips test-basic-ext-mips
 	@sh tests/run-tests.sh "$(QEMU_MIPS)" build/mips
 
 ## The opaque-TYPE module path on MIPS too (soft-float: a double is two words,
@@ -4109,6 +4173,31 @@ test-basic-opaque-qual-mips: build/mips/basic_mod_opaque_qual
 	@$(QEMU_MIPS) build/mips/basic_mod_opaque_qual > build/mips/basic_mod_opaque_qual.out; \
 	 diff tests/basic_mod_opaque_qual.expected build/mips/basic_mod_opaque_qual.out \
 	    && echo "PASS: basic qualified IMPORT opaque TYPE on mips (dotted handle type)"
+
+## Record return-by-value across a module boundary on MIPS (ILP32 sret).
+build/mips/basic_mod_recret.s: tests/basic_mod_recret.bas build/skj-bc-mips | build/mips
+	./build/skj-bc-mips --emit-module --meta build/mips/shapes.bmi -o $@ $<
+
+build/mips/basic_mod_recret.o: build/mips/basic_mod_recret.s | build/mips
+	$(MIPS_AS) -march=mips1 -EL -o $@ $<
+
+build/mips/Shapes.a: build/mips/basic_mod_recret.o build/skj-ar | build/mips
+	sh tests/basic-archive.sh build/skj-ar $@ build/mips/shapes.bmi build/mips/basic_mod_recret.o
+
+build/mips/basic_mod_recret_use.s: tests/basic_mod_recret_use.bas build/mips/Shapes.a build/skj-bc-mips | build/mips
+	./build/skj-bc-mips -I build/mips -o $@ $<
+
+build/mips/basic_mod_recret_use.o: build/mips/basic_mod_recret_use.s | build/mips
+	$(MIPS_AS) -march=mips1 -EL -o $@ $<
+
+build/mips/basic_mod_recret_use: build/mips/basic_mod_recret_use.o build/mips/start.o build/mips/basic_rt.o build/mips/half.o build/mips/softfloat.o build/mips/soft64_div.o build/mips/Shapes.a
+	$(MIPS_LD) -o $@ build/mips/start.o build/mips/basic_rt.o build/mips/half.o build/mips/softfloat.o build/mips/soft64_div.o build/mips/basic_mod_recret_use.o build/mips/Shapes.a
+
+PHONY += test-basic-recret-mips
+test-basic-recret-mips: build/mips/basic_mod_recret_use
+	@$(QEMU_MIPS) build/mips/basic_mod_recret_use > build/mips/basic_mod_recret_use.out; \
+	 diff tests/basic_mod_recret_use.expected build/mips/basic_mod_recret_use.out \
+	    && echo "PASS: basic module record return-by-value on mips (transparent layout)"
 
 ## EXTERNAL i32 boundary end to end on MIPS (the PlayStation ABI): the o32 ABI
 ## passes a 64-bit INT as a register pair, so a missing argument narrow would put
@@ -6338,6 +6427,34 @@ test-basic-opaque-qual: build/basic_mod_opaque_qual
 	@qemu-m68k build/basic_mod_opaque_qual > build/basic_mod_opaque_qual.out; \
 	 diff tests/basic_mod_opaque_qual.expected build/basic_mod_opaque_qual.out \
 	    && echo "PASS: basic qualified IMPORT of an opaque TYPE (dotted handle type)"
+
+## test-basic-recret checks record return-by-value across a module boundary: the
+## Shapes module exports Vec2 and FNs that return one by value, so the .bmi
+## carries Vec2's transparent layout; the consumer assigns the result, reads its
+## fields, passes a result as an argument, and chains a field off a call.
+build/basic_mod_recret.bmi: tests/basic_mod_recret.bas build/skj-bc | build
+	./build/skj-bc --emit-module --meta $@ -o build/basic_mod_recret.s $<
+
+build/basic_mod_recret.o: build/basic_mod_recret.bmi build/skj-as | build
+	./build/skj-as -o $@ build/basic_mod_recret.s
+
+build/Shapes.a: build/basic_mod_recret.o build/basic_mod_recret.bmi build/skj-ar | build
+	sh tests/basic-archive.sh build/skj-ar $@ build/basic_mod_recret.bmi build/basic_mod_recret.o
+
+build/basic_mod_recret_use.s: tests/basic_mod_recret_use.bas build/Shapes.a build/skj-bc | build
+	./build/skj-bc -I build -o $@ $<
+
+build/basic_mod_recret_use.o: build/basic_mod_recret_use.s build/skj-as | build
+	./build/skj-as -o $@ $<
+
+build/basic_mod_recret_use: build/basic_mod_recret_use.o build/start.o build/basic_rt.o build/Shapes.a build/skj-ld
+	./build/skj-ld -o $@ build/start.o build/basic_rt.o build/basic_mod_recret_use.o build/Shapes.a
+
+PHONY += test-basic-recret
+test-basic-recret: build/basic_mod_recret_use
+	@qemu-m68k build/basic_mod_recret_use > build/basic_mod_recret_use.out; \
+	 diff tests/basic_mod_recret_use.expected build/basic_mod_recret_use.out \
+	    && echo "PASS: basic module record return-by-value (transparent layout across an archive)"
 
 ## A self-contained runnable BASIC module demo (examples/basic): the Geometry
 ## module compiled to an archive, then consumed by shapes.bas. It mirrors the
