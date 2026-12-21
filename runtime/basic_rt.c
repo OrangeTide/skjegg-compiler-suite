@@ -1753,6 +1753,62 @@ __basic_map_clear(void *h)
     m->count = 0;
 }
 
+/* ---- FOR EACH over a map ----
+
+   A positional cursor walks the entries in bucket order. __basic_map_first
+   returns the first entry, or NULL for an empty map; __basic_map_next_ent
+   returns the entry after `ent`, recomputing ent's bucket from its stored hash
+   so the walk survives a rehash of untouched entries. The accessors read the
+   current entry: an INT or STRING key, and the address of the value slot (read
+   or written with the value type's width, as m(k) uses). Inserting into or
+   removing from the map during a walk can free or relink an entry and so
+   invalidate the cursor. */
+void *
+__basic_map_first(void *h)
+{
+    struct bmap *m = h;
+    int i;
+
+    for (i = 0; i < m->nbucket; i++)
+        if (m->buckets[i])
+            return m->buckets[i];
+    return 0;
+}
+
+void *
+__basic_map_next_ent(void *h, void *ent)
+{
+    struct bmap *m = h;
+    struct bmap_ent *e = ent;
+    int b;
+
+    if (e->next)
+        return e->next;
+    b = (int)(e->hash & (unsigned)(m->nbucket - 1));
+    for (b++; b < m->nbucket; b++)
+        if (m->buckets[b])
+            return m->buckets[b];
+    return 0;
+}
+
+long long
+__basic_map_ent_ikey(void *ent)
+{
+    return ((struct bmap_ent *)ent)->ikey;
+}
+
+void *
+__basic_map_ent_skey(void *ent)
+{
+    return ((struct bmap_ent *)ent)->skey;
+}
+
+void *
+__basic_map_ent_valaddr(void *ent)
+{
+    return &((struct bmap_ent *)ent)->val;
+}
+
 /* ---- INPUT ----
 
    One line is read into a static buffer; each designator then consumes the next

@@ -231,17 +231,17 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
         if (kt == TY_DECL_BYTE)
             kt = TY_DECL_INT;       /* a BYTE key is treated as INT */
         expect_kw(p, KW_TO, "expected TO in MAP OF K TO V");
-        if (is_kw(p, KW_REF)) {     /* MAP OF K TO REF <record>: pointer value */
+        if (is_kw(p, KW_REF)) {     /* MAP OF K TO REF <record|scalar>: pointer value */
             char *vrn = NULL;
             int vpointee = -1;
             decl_type_spec(p, &vrn, &vpointee, NULL, NULL, NULL);   /* "REF X" */
-            if (vpointee != TY_DECL_RECORD)
-                perr(p, "a MAP TO a REF to a scalar is not supported yet; "
-                        "a MAP TO a REF to a record type is");
             *mkey = kt;
-            *mval = TY_DECL_REF;    /* the record name rides in recname */
+            *mval = TY_DECL_REF;    /* a REF <record> rides its name in recname;
+                                       a REF <scalar> rides its pointee in velem */
             if (recname)
-                *recname = vrn;
+                *recname = vrn;     /* NULL for a REF <scalar> value */
+            if (velem && vpointee != TY_DECL_RECORD)
+                *velem = vpointee;  /* the REF <scalar> value's pointee kind */
             return TY_DECL_MAP;
         }
         vt = scalar_decl_type(p);
@@ -321,13 +321,14 @@ decl_type_spec(struct parser *p, char **recname, int *velem, struct node **outpt
             perr(p, "a VECTOR OF a VECTOR is not supported");
         if (et == TY_DECL_MAP)
             perr(p, "a VECTOR OF a MAP is not supported");
-        if (et == TY_DECL_REF && epointee != TY_DECL_RECORD)
-            perr(p, "a VECTOR OF a REF to a scalar is not supported yet; "
-                    "a VECTOR OF a REF to a record type is");
         if (recname)
             *recname = ename;       /* element record name, or NULL */
         if (velem)
             *velem = et;            /* TY_DECL_REF/TY_DECL_PROC mark pointer elements */
+        if (mval)
+            *mval = (et == TY_DECL_REF) ? epointee : -1;  /* a REF element's pointee
+                                   kind: TY_DECL_RECORD for REF <record>, or the
+                                   scalar TY_DECL_* for REF <scalar> */
         if (outpt)
             *outpt = ept;           /* the element's PROC/FN signature, if any */
         return TY_DECL_VECTOR;
@@ -1267,6 +1268,14 @@ parse_for(struct parser *p)
             perr(p, "expected an element variable after FOR EACH");
         n->name = ident_text(p);
         advance(p);
+        if (p->cur.kind == TK_COMMA) {          /* FOR EACH k, v IN map */
+            advance(p);
+            if (p->cur.kind != TK_IDENT)
+                perr(p, "expected a value variable after ',' in FOR EACH");
+            n->b = mknode(p, N_VAR);
+            n->b->name = ident_text(p);
+            advance(p);
+        }
         expect_kw(p, KW_IN, "expected IN in a FOR EACH");
         if (p->cur.kind != TK_IDENT)
             perr(p, "expected a collection name after IN");
@@ -1543,8 +1552,6 @@ parse_fn(struct parser *p)
         perr(p, "an FN must return INT, FLOAT, BYTE, STRING, or an opaque TYPE");
     if (t == TY_DECL_PROC)
         perr(p, "an FN cannot return a PROC(...) value");
-    if (t == TY_DECL_REF && n->velem != TY_DECL_RECORD)
-        perr(p, "an FN returning a REF to a scalar is not supported yet");
     n->op = t;
     if (p->cur.kind == TK_COMMA)
         perr(p, "multiple FN return values are not yet supported");
@@ -1793,9 +1800,13 @@ parse_type(struct parser *p)
         {
             int fvelem = -1;
             t = decl_type_spec(p, &rn, &fvelem, NULL, NULL, NULL);
-            if (t == TY_DECL_REF && fvelem != TY_DECL_RECORD)
-                perr(p, "a REF field must name a record type; a REF to a scalar "
-                        "field is not supported yet");
+            if (t == TY_DECL_REF && fvelem != TY_DECL_RECORD) {
+                /* a REF <scalar> field: the pointee rides in velem and there is
+                   no target record name (decl_type_spec leaves recname untouched
+                   for a scalar pointee, so clear it here). */
+                fld->velem = fvelem;
+                rn = NULL;
+            }
         }
         if (t < 0)
             perr(p, "a field needs a type");
@@ -2210,10 +2221,22 @@ parse_import(struct parser *p, struct node ***tail)
         /* CONST folds now; a TYPE, FN, or PROC becomes an N_IMPORT the lowerer
            registers (an opaque TYPE as a handle type, a routine as an external).
            Handle signatures are supported here and in the qualified form. */
-        if (s->kind == BMI_CONST)
+        if (s->kind == BMI_CONST) {
             const_add(p, name, s->cval);
-        else
+        } else {
             emit_import(p, tail, name, s, NULL);
+            /* A routine that returns a record by value needs the record's
+               layout. Pull the type in too, even when it was not named in the
+               import list, so the importer can allocate and read the result. */
+            if (s->kind == BMI_FUNC && s->ret == BMI_RECORD) {
+                struct bmi_sym *t = bmi_find(m, s->ret_type);
+                if (!t || t->kind != BMI_TYPE || !t->is_record)
+                    die("%s:%d: module '%s' exports '%s' returning record '%s' "
+                        "but not its layout", p->filename, p->cur.line, mod,
+                        name, s->ret_type);
+                emit_import(p, tail, t->name, t, NULL);
+            }
+        }
         advance(p);
         if (p->cur.kind != TK_COMMA)
             break;

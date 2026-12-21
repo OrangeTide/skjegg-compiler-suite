@@ -194,9 +194,13 @@ Field    = IDENTIFIER [ '(' ConstExprList ')' ] 'AS' Type ( ':' | NEWLINE ) .
 ```
 
 A record groups named fields. A field may be a scalar, a `STRING`, an array, a
-nested record, a vector, or a `REF T` pointer to a record (see Heap pointers). A
-record built only from scalars is a plain value, copied on assignment and when
-passed without `REF`.
+nested record, a vector, a `REF T` pointer to a record, or a `REF` pointer to a
+scalar (`REF INT`, `REF FLOAT`, `REF BYTE`); see Heap pointers. A record built
+only from scalars is a plain value, copied on assignment and when passed without
+`REF`. A `REF`-scalar field behaves exactly as a `REF`-scalar variable: reading
+`r.p` dereferences to the pointee, assigning a `REF` value (`NEW`, `@global`,
+another `REF`, or `0`) reseats the field, and assigning a scalar value writes
+through to the pointee.
 
 A field line `EMBED T` lays type `T`'s fields in and promotes them, so an
 embedded field is reached as if it were declared directly (`s.x`, not
@@ -329,9 +333,19 @@ handle, so `v(i).field` reaches a field through the pointer, `v(i) = p` and
 `v(i) = 0` reseat the element (they do not copy the record), `APPEND v, p` adds a
 pointer, and `v(i) = NEW T` stores a fresh allocation. The element compares by
 identity (`v(0) <> v(1)`) and `FREE v(i)` releases what it points at. This is
-distinct from `VECTOR OF T`, which stores whole records by value. `FOR EACH` over
-a vector of pointers is not yet supported; walk it by index. A `VECTOR` or `MAP`
-of a scalar pointer (`REF INT` and the like) is not yet supported.
+distinct from `VECTOR OF T`, which stores whole records by value. `FOR EACH it IN v`
+binds `it` as a record handle holding the element's pointer, so `it.field`
+dereferences and a write reaches the shared record.
+
+A `VECTOR` or `MAP` of a scalar pointer is also allowed: `VECTOR OF REF INT`,
+`MAP OF STRING TO REF FLOAT`, and the like. Each element or value holds one
+pointer to a scalar and follows the `REF`-scalar rule: `v(i)` and `m(key)` read
+by dereferencing to the pointee, `APPEND v, @g` / `v(i) = NEW INT` / `m(key) = p`
+/ `= 0` reseat the pointer, and assigning a scalar (`v(i) = 42`) writes through to
+the pointee. Elements compare by identity and copy out as pointers (`p = v(i)`).
+`FOR EACH x IN v` binds `x` by value to the dereferenced pointee and writes it
+back through the element pointer after the body, so assigning `x` mutates the
+pointee (`FOR EACH x IN v: x = x * 2` doubles each).
 
 #### Pointers to scalars
 
@@ -380,11 +394,14 @@ x = 10 : y = 20
 swap(@x, @y)       ' x = 20, y = 10
 ```
 
-Pointers to `INT`, `FLOAT`, and `BYTE` are supported as variables and
-parameters, and `@` takes the address of a global or local scalar. A `REF` to a
-`STRING`, a vector, a map, or an aggregate, a scalar pointer as a record field,
-vector element, map value, or `FN` return, and a pointer to a pointer are not
-yet supported.
+Pointers to `INT`, `FLOAT`, and `BYTE` are supported as variables, parameters,
+record fields, `VECTOR`/`MAP` elements, and `FN` returns; `@` takes the address
+of a global or local scalar. An `FN` returning a scalar pointer (`FN gp() AS REF
+INT`) returns the held pointer, which the caller reads by dereference, reseats a
+`REF` variable from, writes through, or compares by identity, exactly as a
+`REF <scalar>` variable behaves; an exported module `FN` cannot return one yet. A
+`REF` to a `STRING`, a vector, a map, or an aggregate, and a pointer to a pointer
+are not yet supported.
 
 ```basic
 TYPE Node
@@ -431,10 +448,16 @@ ForwardDecl = 'DECLARE' ( 'PROC' IDENTIFIER '(' [ ParamList ] ')'
 ```
 
 - A `PROC` has no return value. An `FN` returns a value of its declared type: a
-  scalar, `STRING`, `VECTOR`, or record. An `FN` may return several values
-  (`FN minmax(a AS INT, b AS INT) AS INT, INT`), each a scalar or `STRING`, used
-  only where every value has a place (a multiple assignment, an argument list, a
-  `PRINT` item, or statement position). At most 8 values.
+  scalar, `STRING`, `VECTOR`, a record, a `REF <record>` or `REF <scalar>`
+  pointer, or an opaque handle. A record returns by value: the result assigns to
+  a record variable (`q = make(1, 2)`), chains through a field (`make(1, 2).x`),
+  and passes as a record argument (`show(make(1, 2))`). A `REF <scalar>` return
+  (`FN gp() AS REF INT`) yields the held pointer, read by dereference and usable
+  wherever a `REF <scalar>` is. An `FN`
+  may return several values (`FN minmax(a AS INT, b AS INT) AS INT, INT`), each a
+  scalar or `STRING`, used only where every value has a place (a multiple
+  assignment, an argument list, a `PRINT` item, or statement position). At most 8
+  values.
 - The `REF` parameter modifier applies only to a record parameter, passing that
   record by reference. A record parameter without `REF` is passed by value.
   Arrays and vectors are always by reference, so the modifier on them is not
@@ -529,7 +552,7 @@ WhileStmt   = 'WHILE' Expression NEWLINE StatementList 'ENDWHILE' .
 RepeatStmt  = 'REPEAT' NEWLINE StatementList 'UNTIL' Expression .
 ForStmt     = 'FOR' IDENTIFIER '=' Expression 'TO' Expression [ 'STEP' Expression ]
               NEWLINE StatementList 'NEXT' [ IDENTIFIER ] .
-ForEachStmt = 'FOR' 'EACH' IDENTIFIER 'IN' Designator NEWLINE
+ForEachStmt = 'FOR' 'EACH' IDENTIFIER [ ',' IDENTIFIER ] 'IN' Designator NEWLINE
               StatementList 'NEXT' [ IDENTIFIER ] .
 ```
 
@@ -544,6 +567,12 @@ ForEachStmt = 'FOR' 'EACH' IDENTIFIER 'IN' Designator NEWLINE
   the three must be integers.)
 - `FOR EACH v IN coll` walks an array or vector, binding `v` as a reference to
   each element in turn. `v` is declared by the loop and scoped to it.
+- `FOR EACH v IN m` walks a map, binding `v` to each value; `FOR EACH k, v IN m`
+  binds the key as well. The key is read-only. The value follows the same rules
+  as a vector element: a plain scalar or `STRING` writes back to the entry, and a
+  `REF` value writes through (a `REF <scalar>` to its pointee, a `REF <record>`
+  binds as a record handle). The walk order is unspecified. Do not insert into or
+  remove from the map inside the body; that invalidates the walk.
 - `FOR` and `FOR EACH` are told apart by one token of lookahead: `EACH` after
   `FOR` selects `ForEachStmt`.
 
