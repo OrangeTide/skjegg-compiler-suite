@@ -237,8 +237,10 @@ the hostcap adapter.
 
 `jsh` is a Bourne-subset shell (variables, `if`/`while`/`for`/`case`, functions,
 `&&`/`||`, pipelines, redirection, command substitution). Its parser and
-execution are shared with the standalone build; only the process seam is
-retargeted here. The shell resolves a command name to a program image: a bare
+execution live in the OS-neutral `examples/jsh/jsh.c`, shared verbatim with the
+standalone build; only the process seam is retargeted, as `examples/jsh/plat-skjegg.c`
+against the `port.h` platform interface. skjegg builds the shell by pairing
+those two files (`-DPORT_HAVE_KILL`, spawn model with an explicit fd map). The shell resolves a command name to a program image: a bare
 name is read from the `bin:` mount, which `skj-run` grants as a read-only host
 directory of the tool images (`--mount-ro`). It reads the image into a buffer,
 spawns a fresh sandbox for it with argv and an fd map, and waits on the handle.

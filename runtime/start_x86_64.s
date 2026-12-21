@@ -27,8 +27,8 @@
 .globl write
 .globl exit
 .globl _exit
-.globl __moo_arena_alloc
-.globl __moo_arena_reset
+.globl __scrt_arena_alloc
+.globl __scrt_arena_reset
 .globl __cont_capture
 .globl __cont_resume
 .globl __cont_mark_sp
@@ -68,20 +68,20 @@ _exit:
     syscall
 1:  jmp 1b
 
-# void *__moo_arena_alloc(int size);  bump allocator, aligns to 8; ptr in rax
-__moo_arena_alloc:
+# void *__scrt_arena_alloc(int size);  bump allocator, aligns to 8; ptr in rax
+__scrt_arena_alloc:
     mov eax, [rsp+8]           # size (zero-extended into rax)
     add eax, 7
     and eax, -8
-    mov rcx, [__moo_arena_ptr] # old pointer (64-bit)
+    mov rcx, [__scrt_arena_ptr] # old pointer (64-bit)
     add rax, rcx               # new pointer
-    mov [__moo_arena_ptr], rax
+    mov [__scrt_arena_ptr], rax
     mov rax, rcx               # return old pointer
     ret
 
-# void __moo_arena_reset(void);
-__moo_arena_reset:
-    mov qword ptr [__moo_arena_ptr], offset __moo_arena
+# void __scrt_arena_reset(void);
+__scrt_arena_reset:
+    mov qword ptr [__scrt_arena_ptr], offset __moo_arena
     ret
 
 # __cont_capture()
@@ -139,7 +139,7 @@ __cont_resume:
 
 .data
     .align 8
-__moo_arena_ptr:
+__scrt_arena_ptr:
     .quad __moo_arena
 __cont_mark_sp:
     .quad 0

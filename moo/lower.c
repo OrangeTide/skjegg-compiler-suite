@@ -373,7 +373,7 @@ static int
 rtcall_is_void(const char *name)
 {
     static const char *const voids[] = {
-        "__moo_tofloat", "__moo_verb_call", "__moo_prop_set",
+        "__scrt_tofloat", "__moo_verb_call", "__moo_prop_set",
         "__moo_obj_move", "__moo_obj_recycle",
     };
     size_t i;
@@ -726,20 +726,20 @@ lower_expr(struct node *n)
             n->op == T_PLUS) {
             argv[0] = lv.temp;
             argv[1] = rv.temp;
-            t = emit_rtcall("__moo_str_concat", 2, argv);
+            t = emit_rtcall("__scrt_str_concat", 2, argv);
             return (struct val){ t, T_TSTR };
         }
         if (n->op == T_IN && rv.type == T_TLIST) {
             argv[0] = rv.temp;
             argv[1] = lv.temp;
-            t = emit_rtcall("__moo_list_contains", 2, argv);
+            t = emit_rtcall("__scrt_list_contains", 2, argv);
             return (struct val){ t, T_TBOOL };
         }
         if ((lv.type == T_TSTR || rv.type == T_TSTR) &&
             (n->op == T_EQ || n->op == T_NE)) {
             argv[0] = lv.temp;
             argv[1] = rv.temp;
-            t = emit_rtcall("__moo_str_eq", 2, argv);
+            t = emit_rtcall("__scrt_str_eq", 2, argv);
             if (n->op == T_NE) {
                 int zero = lower_const(0);
                 ins = emit(IR_CMPEQ);
@@ -894,12 +894,12 @@ lower_expr(struct node *n)
             strcmp(n->a->name, "length") == 0 && nargs == 1) {
             if (vargs[0].type == T_TSTR)
                 return (struct val){
-                    emit_rtcall("__moo_str_len", 1, args),
+                    emit_rtcall("__scrt_str_len", 1, args),
                     T_TINT,
                 };
             if (vargs[0].type == T_TLIST)
                 return (struct val){
-                    emit_rtcall("__moo_list_len", 1, args),
+                    emit_rtcall("__scrt_list_len", 1, args),
                     T_TINT,
                 };
         }
@@ -907,7 +907,7 @@ lower_expr(struct node *n)
             strcmp(n->a->name, "listappend") == 0 &&
             nargs == 2) {
             return (struct val){
-                emit_rtcall("__moo_list_append", 2, args),
+                emit_rtcall("__scrt_list_append", 2, args),
                 T_TLIST,
             };
         }
@@ -915,7 +915,7 @@ lower_expr(struct node *n)
             strcmp(n->a->name, "listdelete") == 0 &&
             nargs == 2) {
             return (struct val){
-                emit_rtcall("__moo_list_delete", 2, args),
+                emit_rtcall("__scrt_list_delete", 2, args),
                 T_TLIST,
             };
         }
@@ -923,7 +923,7 @@ lower_expr(struct node *n)
             strcmp(n->a->name, "listset") == 0 &&
             nargs == 3) {
             return (struct val){
-                emit_rtcall("__moo_list_set", 3, args),
+                emit_rtcall("__scrt_list_set", 3, args),
                 T_TLIST,
             };
         }
@@ -931,7 +931,7 @@ lower_expr(struct node *n)
             strcmp(n->a->name, "tostr") == 0 && nargs == 1) {
             if (vargs[0].type == T_TERR)
                 return (struct val){
-                    emit_rtcall("__moo_tostr_err", 1, args),
+                    emit_rtcall("__scrt_tostr_err", 1, args),
                     T_TSTR,
                 };
             if (vargs[0].type == T_TFLOAT) {
@@ -945,13 +945,13 @@ lower_expr(struct node *n)
                 ins->slot = fs;
                 pa = ins->dst;
                 return (struct val){
-                    emit_rtcall("__moo_tostr_float",
+                    emit_rtcall("__scrt_tostr_float",
                                 1, &pa),
                     T_TSTR,
                 };
             }
             return (struct val){
-                emit_rtcall("__moo_tostr", 1, args),
+                emit_rtcall("__scrt_tostr", 1, args),
                 T_TSTR,
             };
         }
@@ -964,7 +964,7 @@ lower_expr(struct node *n)
                 return (struct val){ ins->dst, T_TINT };
             }
             return (struct val){
-                emit_rtcall("__moo_toint", 1, args),
+                emit_rtcall("__scrt_toint", 1, args),
                 T_TINT,
             };
         }
@@ -985,7 +985,7 @@ lower_expr(struct node *n)
                 ins->slot = fs;
                 ca[0] = args[0];
                 ca[1] = ins->dst;
-                emit_rtcall("__moo_tofloat", 2, ca);
+                emit_rtcall("__scrt_tofloat", 2, ca);
                 ins = emit(IR_FLDL);
                 ins->dst = new_temp();
                 ins->slot = fs;
@@ -995,21 +995,21 @@ lower_expr(struct node *n)
         if (n->a->kind == N_NAME &&
             strcmp(n->a->name, "index") == 0 && nargs == 2) {
             return (struct val){
-                emit_rtcall("__moo_str_index", 2, args),
+                emit_rtcall("__scrt_str_index", 2, args),
                 T_TINT,
             };
         }
         if (n->a->kind == N_NAME &&
             strcmp(n->a->name, "substr") == 0 && nargs == 3) {
             return (struct val){
-                emit_rtcall("__moo_str_substr", 3, args),
+                emit_rtcall("__scrt_str_substr", 3, args),
                 T_TSTR,
             };
         }
         if (n->a->kind == N_NAME &&
             strcmp(n->a->name, "strsub") == 0 && nargs == 3) {
             return (struct val){
-                emit_rtcall("__moo_str_strsub", 3, args),
+                emit_rtcall("__scrt_str_strsub", 3, args),
                 T_TSTR,
             };
         }
@@ -1060,7 +1060,7 @@ lower_expr(struct node *n)
             strcmp(n->a->name, "write") == 0 && nargs == 3 &&
             vargs[1].type == T_TSTR) {
             /* write(fd, buf, len): the raw C extern takes a char*
-               buffer.  A moo str is a moo_str* {len,data}, so pass
+               buffer.  A moo str is a scrt_str* {len,data}, so pass
                its data pointer, not the header. */
             int off = lower_const(4);
             int addr;
@@ -1160,28 +1160,28 @@ lower_expr(struct node *n)
         if (recv.type == T_TSTR) {
             if (strcmp(n->name, "length") == 0)
                 return (struct val){
-                    emit_rtcall("__moo_str_len", 1,
+                    emit_rtcall("__scrt_str_len", 1,
                                 &recv.temp),
                     T_TINT,
                 };
             if (strcmp(n->name, "index") == 0) {
                 int ca[2] = { recv.temp, args[0] };
                 return (struct val){
-                    emit_rtcall("__moo_str_index", 2, ca),
+                    emit_rtcall("__scrt_str_index", 2, ca),
                     T_TINT,
                 };
             }
             if (strcmp(n->name, "substr") == 0) {
                 int ca[3] = { recv.temp, args[0], args[1] };
                 return (struct val){
-                    emit_rtcall("__moo_str_substr", 3, ca),
+                    emit_rtcall("__scrt_str_substr", 3, ca),
                     T_TSTR,
                 };
             }
             if (strcmp(n->name, "strsub") == 0) {
                 int ca[3] = { recv.temp, args[0], args[1] };
                 return (struct val){
-                    emit_rtcall("__moo_str_strsub", 3, ca),
+                    emit_rtcall("__scrt_str_strsub", 3, ca),
                     T_TSTR,
                 };
             }
@@ -1189,28 +1189,28 @@ lower_expr(struct node *n)
         if (recv.type == T_TLIST) {
             if (strcmp(n->name, "length") == 0)
                 return (struct val){
-                    emit_rtcall("__moo_list_len", 1,
+                    emit_rtcall("__scrt_list_len", 1,
                                 &recv.temp),
                     T_TINT,
                 };
             if (strcmp(n->name, "append") == 0) {
                 int ca[2] = { recv.temp, args[0] };
                 return (struct val){
-                    emit_rtcall("__moo_list_append", 2, ca),
+                    emit_rtcall("__scrt_list_append", 2, ca),
                     T_TLIST,
                 };
             }
             if (strcmp(n->name, "delete") == 0) {
                 int ca[2] = { recv.temp, args[0] };
                 return (struct val){
-                    emit_rtcall("__moo_list_delete", 2, ca),
+                    emit_rtcall("__scrt_list_delete", 2, ca),
                     T_TLIST,
                 };
             }
             if (strcmp(n->name, "set") == 0) {
                 int ca[3] = { recv.temp, args[0], args[1] };
                 return (struct val){
-                    emit_rtcall("__moo_list_set", 3, ca),
+                    emit_rtcall("__scrt_list_set", 3, ca),
                     T_TLIST,
                 };
             }
@@ -1219,7 +1219,7 @@ lower_expr(struct node *n)
         if (recv.type == T_TINT) {
             if (strcmp(n->name, "tostr") == 0)
                 return (struct val){
-                    emit_rtcall("__moo_tostr", 1,
+                    emit_rtcall("__scrt_tostr", 1,
                                 &recv.temp),
                     T_TSTR,
                 };
@@ -1242,7 +1242,7 @@ lower_expr(struct node *n)
                 ins->slot = fs;
                 pa = ins->dst;
                 return (struct val){
-                    emit_rtcall("__moo_tostr_float",
+                    emit_rtcall("__scrt_tostr_float",
                                 1, &pa),
                     T_TSTR,
                 };
@@ -1257,7 +1257,7 @@ lower_expr(struct node *n)
         if (recv.type == T_TERR) {
             if (strcmp(n->name, "tostr") == 0)
                 return (struct val){
-                    emit_rtcall("__moo_tostr_err", 1,
+                    emit_rtcall("__scrt_tostr_err", 1,
                                 &recv.temp),
                     T_TSTR,
                 };
@@ -1347,7 +1347,7 @@ lower_expr(struct node *n)
         argv[0] = lv.temp;
         argv[1] = rv.temp;
         return (struct val){
-            emit_rtcall("__moo_list_index", 2, argv),
+            emit_rtcall("__scrt_list_index", 2, argv),
             T_TINT,
         };
     }
@@ -1363,7 +1363,7 @@ lower_expr(struct node *n)
         argv[1] = rv.temp;
         argv[2] = sv.temp;
         return (struct val){
-            emit_rtcall("__moo_list_slice", 3, argv),
+            emit_rtcall("__scrt_list_slice", 3, argv),
             T_TLIST,
         };
     }
@@ -1380,7 +1380,7 @@ lower_expr(struct node *n)
         }
 
         argv[0] = lower_const(4 + count * 4);
-        p = emit_rtcall("__moo_arena_alloc", 1, argv);
+        p = emit_rtcall("__scrt_arena_alloc", 1, argv);
 
         cnt = lower_const(count);
         ins = emit(IR_SW);
@@ -1612,7 +1612,7 @@ lower_stmt(struct node *n)
             argv[0] = list;
             argv[1] = idx;
             argv[2] = val;
-            t = emit_rtcall("__moo_list_set", 3, argv);
+            t = emit_rtcall("__scrt_list_set", 3, argv);
             ins = emit(IR_STL);
             ins->a = t;
             ins->slot = tgt->slot;
@@ -1735,7 +1735,7 @@ lower_stmt(struct node *n)
 
             argv[0] = coll.temp;
             lslot = alloc_slot(4);
-            clen = emit_rtcall("__moo_list_len", 1, argv);
+            clen = emit_rtcall("__scrt_list_len", 1, argv);
             ins = emit(IR_STL);
             ins->a = clen;
             ins->slot = lslot;
@@ -1781,7 +1781,7 @@ lower_stmt(struct node *n)
             ins->slot = islot;
             argv[1] = ins->dst;
 
-            elem = emit_rtcall("__moo_list_index", 2, argv);
+            elem = emit_rtcall("__scrt_list_index", 2, argv);
             ins = emit(IR_STL);
             ins->a = elem;
             ins->slot = slot;
@@ -1935,7 +1935,7 @@ lower_stmt(struct node *n)
            advances by exactly 4, keeping the list contiguous within the reserved
            span (the cumulative reservation is always >= the cumulative writes). */
         argv[0] = lower_const(4);
-        emit_rtcall("__moo_arena_alloc", 1, argv);
+        emit_rtcall("__scrt_arena_alloc", 1, argv);
         ins = emit(IR_LDL);
         ins->dst = new_temp();
         ins->slot = ret_write_slot;
@@ -2049,7 +2049,7 @@ lower_stmt(struct node *n)
                         argv[0] = sval;
                         argv[1] = pval;
                         eq = emit_rtcall(
-                            "__moo_str_eq", 2, argv);
+                            "__scrt_str_eq", 2, argv);
                         emit_bnz(eq, lbody);
                     } else {
                         int pval;
@@ -2212,7 +2212,7 @@ lower_function(struct node *fn_ast)
         ret_count_slot = alloc_slot(4);
         ret_write_slot = alloc_slot(4);
         argv[0] = lower_const(4);
-        base = emit_rtcall("__moo_arena_alloc", 1, argv);
+        base = emit_rtcall("__scrt_arena_alloc", 1, argv);
         ins = emit(IR_STL);
         ins->a = base;
         ins->slot = ret_base_slot;
@@ -2369,15 +2369,15 @@ lower_program(struct arena *a, struct node *ast)
     {
         const char *rt[] = {
             "write", "exit",
-            "__moo_arena_alloc", "__moo_arena_reset",
-            "__moo_str_concat", "__moo_str_eq", "__moo_str_len",
-            "__moo_str_index", "__moo_str_substr", "__moo_str_strsub",
-            "__moo_tostr", "__moo_tostr_err", "__moo_tostr_float",
-            "__moo_toint", "__moo_tofloat",
-            "__moo_list_index", "__moo_list_len",
-            "__moo_list_append", "__moo_list_delete",
-            "__moo_list_set", "__moo_list_slice",
-            "__moo_list_contains",
+            "__scrt_arena_alloc", "__scrt_arena_reset",
+            "__scrt_str_concat", "__scrt_str_eq", "__scrt_str_len",
+            "__scrt_str_index", "__scrt_str_substr", "__scrt_str_strsub",
+            "__scrt_tostr", "__scrt_tostr_err", "__scrt_tostr_float",
+            "__scrt_toint", "__scrt_tofloat",
+            "__scrt_list_index", "__scrt_list_len",
+            "__scrt_list_append", "__scrt_list_delete",
+            "__scrt_list_set", "__scrt_list_slice",
+            "__scrt_list_contains",
             "__moo_prop_get", "__moo_prop_set",
             "__moo_verb_call",
             "__moo_obj_valid", "__moo_obj_move",

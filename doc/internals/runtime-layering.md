@@ -1,11 +1,13 @@
-# Runtime layering: what C and Kobold share, and where they split
+# Runtime layering: the shared bottoms and where languages split
 
 The sandbox runtime is language-agnostic. A C program and a Kobold program that
 target the same machine run on one shared bottom layer and reach the host
 through one file system seam. This note records what the two runtimes share on
 purpose, and the two places they stay separate on purpose, so a later change
 keeps the boundary where it belongs rather than merging code that genuinely
-differs or duplicating code that should be one source.
+differs or duplicating code that should be one source. A second shared bottom,
+the `scrt` common runtime, underlies Moo and BASIC the same way; it is the last
+section.
 
 ## The shared bottom layer
 
@@ -78,3 +80,25 @@ unification:
 
 The goal is one documented boundary: shared where the tiers do the same thing,
 split only where they do not.
+
+## The scrt arena and neutral collections (Moo and BASIC)
+
+Moo and BASIC do not use the C/Kobold sbrk bottom above. They run on a second
+shared bottom, the `scrt` common runtime:
+
+- **The bump arena (`__scrt_arena_alloc` / `__scrt_arena_reset`).** A bump
+  allocator defined in each crt (and `runtime/arena_wasm.c` on WASM) and bound
+  by name in the JIT. Moo allocates its strings, lists and values from it;
+  BASIC's own coalescing heap (`__basic_heap_alloc`, the reclaiming C0 heap)
+  carves out of it. The allocator was named `__moo_arena_*` when only Moo used
+  it; the neutral name records that BASIC links the same bottom.
+- **Neutral string, list and rope (`runtime/str.c`, `list.c`, `rope.c`).** The
+  `__scrt_str_*`, `__scrt_list_*` and `__scrt_tostr` family are a
+  language-neutral collection runtime over the arena. Moo lowering emits calls
+  to them; another language can reuse them rather than grow its own.
+
+What stays per language above scrt is the language-specific part: Moo's object
+and world layer (`__moo_obj_*`, `__moo_prop_*`, `__moo_verb_*`) and BASIC's heap
+and numeric runtime (`runtime/basic_rt.c`). The pattern matches the C/Kobold
+split: one neutral bottom, a thin language layer on top. A common bottom is also
+what lets a future multi-language program link without name clashes.

@@ -27,7 +27,7 @@ struct fdent {
 };
 
 /* The spawn descriptor.  Each pointer-bearing field is `unsigned long`, a guest
- * pointer's width on both ILP32 and LP64 (mirrors examples/jsh/jsh.c). */
+ * pointer's width on both ILP32 and LP64 (mirrors examples/jsh/plat-skjegg.c). */
 struct spawn_req {
     unsigned long size;
     unsigned long image;

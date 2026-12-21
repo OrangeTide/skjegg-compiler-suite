@@ -81,8 +81,21 @@ for tool in cat echo ls rm sleep cp mv ps; do
     build_elf "$ROOT/examples/bin/$tool.c" "$OUTDIR/bin/$tool"
 done
 
-# The shell itself.
-build_elf "$ROOT/examples/jsh/jsh.c" "$OUTDIR/jsh.elf" "-DSKJEGG"
+# The shell itself.  jsh is two translation units: the OS-neutral shell jsh.c
+# and the skjegg port plat-skjegg.c, paired against the port.h seam.  The spawn
+# model with an explicit fd map needs no capability flag beyond PORT_HAVE_KILL,
+# which builds the kill built-in over skj_kill (the guest has no external kill).
+JSHDIR="$ROOT/examples/jsh"
+JSHFLAGS="-DPORT_HAVE_KILL -I$JSHDIR"
+# shellcheck disable=SC2086
+"$CCBIN" $CFLAGS $JSHFLAGS -o "$OUTDIR/jsh.s" "$JSHDIR/jsh.c"
+$ASM "$OUTDIR/jsh.o" "$OUTDIR/jsh.s"
+# shellcheck disable=SC2086
+"$CCBIN" $CFLAGS $JSHFLAGS -o "$OUTDIR/plat-skjegg.s" "$JSHDIR/plat-skjegg.c"
+$ASM "$OUTDIR/plat-skjegg.o" "$OUTDIR/plat-skjegg.s"
+# shellcheck disable=SC2086
+$LD "$OUTDIR/jsh.elf" "$START" "$OUTDIR/jsh.o" "$OUTDIR/plat-skjegg.o" \
+    "$OUTDIR/libc.a" $HALF
 
 # A tier that cannot run its guest here (an aarch64 HV guest off an aarch64 KVM
 # host) still verifies the compile/assemble/link path.  BUILD_ONLY stops here.

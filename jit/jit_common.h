@@ -56,7 +56,7 @@ struct kp_jit {
     size_t code_map;        /* the mapped length (page-rounded) */
     uint8_t *stack;         /* low-memory execution stack (see kp_jit_call) */
     size_t stack_len;
-    struct kp_arena arena;  /* the guest runtime arena (__moo_arena_alloc),
+    struct kp_arena arena;  /* the guest runtime arena (__scrt_arena_alloc),
                                mapped lazily; only an arena-backed guest uses it */
     struct kp_gslot *globals;
     int nglobals;
@@ -183,8 +183,8 @@ uint64_t kp_call_guest(void *entry, void *stack_top,
 void kp_jit_free(struct kp_jit *j);
 
 /* The guest runtime arena binding: a driver binds the name
-   "__moo_arena_alloc" to this, so a guest runtime allocates from the active
+   "__scrt_arena_alloc" to this, so a guest runtime allocates from the active
    JIT's low-memory arena.  Returns a low (< 4GB) pointer, or NULL. */
-void *__moo_arena_alloc(int size);
+void *__scrt_arena_alloc(int size);
 
 #endif /* JIT_COMMON_H */

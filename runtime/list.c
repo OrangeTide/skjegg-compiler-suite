@@ -1,29 +1,29 @@
-/* list.c : runtime list operations for MooScript (m68k target) */
+/* list.c : scrt neutral list runtime (__scrt_list_*). */
 
-struct moo_list {
+struct scrt_list {
     int count;
     int elem[];
 };
 
-extern void *__moo_arena_alloc(int size);
+extern void *__scrt_arena_alloc(int size);
 
 int
-__moo_list_index(struct moo_list *l, int idx)
+__scrt_list_index(struct scrt_list *l, int idx)
 {
     return l->elem[idx - 1];
 }
 
 int
-__moo_list_len(struct moo_list *l)
+__scrt_list_len(struct scrt_list *l)
 {
     return l->count;
 }
 
-struct moo_list *
-__moo_list_append(struct moo_list *l, int val)
+struct scrt_list *
+__scrt_list_append(struct scrt_list *l, int val)
 {
     int nc = l->count + 1;
-    struct moo_list *r = __moo_arena_alloc(4 + nc * 4);
+    struct scrt_list *r = __scrt_arena_alloc(4 + nc * 4);
 
     r->count = nc;
     for (int i = 0; i < l->count; i++)
@@ -32,11 +32,11 @@ __moo_list_append(struct moo_list *l, int val)
     return r;
 }
 
-struct moo_list *
-__moo_list_delete(struct moo_list *l, int idx)
+struct scrt_list *
+__scrt_list_delete(struct scrt_list *l, int idx)
 {
     int nc = l->count - 1;
-    struct moo_list *r = __moo_arena_alloc(4 + nc * 4);
+    struct scrt_list *r = __scrt_arena_alloc(4 + nc * 4);
     int j = 0;
 
     r->count = nc;
@@ -47,10 +47,10 @@ __moo_list_delete(struct moo_list *l, int idx)
     return r;
 }
 
-struct moo_list *
-__moo_list_set(struct moo_list *l, int idx, int val)
+struct scrt_list *
+__scrt_list_set(struct scrt_list *l, int idx, int val)
 {
-    struct moo_list *r = __moo_arena_alloc(4 + l->count * 4);
+    struct scrt_list *r = __scrt_arena_alloc(4 + l->count * 4);
 
     r->count = l->count;
     for (int i = 0; i < l->count; i++)
@@ -59,11 +59,11 @@ __moo_list_set(struct moo_list *l, int idx, int val)
     return r;
 }
 
-struct moo_list *
-__moo_list_slice(struct moo_list *l, int lo, int hi)
+struct scrt_list *
+__scrt_list_slice(struct scrt_list *l, int lo, int hi)
 {
     int nc = hi - lo + 1;
-    struct moo_list *r = __moo_arena_alloc(4 + nc * 4);
+    struct scrt_list *r = __scrt_arena_alloc(4 + nc * 4);
 
     r->count = nc;
     for (int i = 0; i < nc; i++)
@@ -72,7 +72,7 @@ __moo_list_slice(struct moo_list *l, int lo, int hi)
 }
 
 int
-__moo_list_contains(struct moo_list *l, int val)
+__scrt_list_contains(struct scrt_list *l, int val)
 {
     for (int i = 0; i < l->count; i++) {
         if (l->elem[i] == val)

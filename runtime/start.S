@@ -415,17 +415,17 @@ __moddi3:
     movem.l (%sp)+, %d2-%d5
     rts
 
-| __moo_arena_alloc(size)
+| __scrt_arena_alloc(size)
 |   Bump allocator for strings, lists, and other runtime values.
 |   Returns an 8-byte-aligned pointer in d0, so a heap object with a double or
 |   i64 field is aligned for the loads the backends emit.  Clobbers only d0, d1,
 |   a0 (the m68k scratch set the original used), so a1 stays live for callers.
-    .globl __moo_arena_alloc
-__moo_arena_alloc:
+    .globl __scrt_arena_alloc
+__scrt_arena_alloc:
     move.l  4(%sp), %d1         | d1 = requested size
     addq.l  #7, %d1
     and.l   #-8, %d1            | round size up to 8
-    lea     __moo_arena_ptr, %a0
+    lea     __scrt_arena_ptr, %a0
     move.l  (%a0), %d0          | d0 = current pointer
     addq.l  #7, %d0
     and.l   #-8, %d0            | 8-align the base (return value)
@@ -434,11 +434,11 @@ __moo_arena_alloc:
     movea.l %d0, %a0            | a0 = return value (m68k ABI)
     rts
 
-| __moo_arena_reset()
+| __scrt_arena_reset()
 |   Resets the arena bump pointer to base.  Called after verb returns.
-    .globl __moo_arena_reset
-__moo_arena_reset:
-    lea     __moo_arena_ptr, %a0
+    .globl __scrt_arena_reset
+__scrt_arena_reset:
+    lea     __scrt_arena_ptr, %a0
     lea     __moo_arena, %a1
     move.l  %a1, (%a0)
     rts
@@ -551,7 +551,7 @@ __cont_mark_sp:
     .globl __cont_arena_ptr
 __cont_arena_ptr:
     .long __cont_arena
-__moo_arena_ptr:
+__scrt_arena_ptr:
     .long __moo_arena
 
     .bss

@@ -11,12 +11,12 @@
  *   items/potion   name="Red Potion"   description="A bubbling red liquid."
  */
 
-struct moo_str {
+struct scrt_str {
     int len;
     const char *data;
 };
 
-struct moo_list {
+struct scrt_list {
     int count;
     int elem[];
 };
@@ -36,7 +36,7 @@ enum {
     MOO_T_FLOAT = 6,
 };
 
-extern void *__moo_arena_alloc(int size);
+extern void *__scrt_arena_alloc(int size);
 extern int write(int fd, const char *buf, int n);
 
 /****************************************************************
@@ -64,7 +64,7 @@ str_len(const char *s)
 }
 
 static int
-moo_str_eq_cstr(struct moo_str *s, const char *cstr)
+scrt_str_eq_cstr(struct scrt_str *s, const char *cstr)
 {
     int clen = str_len(cstr);
 
@@ -77,10 +77,10 @@ moo_str_eq_cstr(struct moo_str *s, const char *cstr)
     return 1;
 }
 
-static struct moo_str *
+static struct scrt_str *
 make_str(const char *s, int len)
 {
-    struct moo_str *r = __moo_arena_alloc(8);
+    struct scrt_str *r = __scrt_arena_alloc(8);
 
     r->len = len;
     r->data = s;
@@ -155,10 +155,10 @@ find_obj(const char *path)
 }
 
 static const char *
-find_prop(struct toy_obj *o, struct moo_str *name)
+find_prop(struct toy_obj *o, struct scrt_str *name)
 {
     for (int i = 0; i < o->nprop; i++) {
-        if (moo_str_eq_cstr(name, o->props[i].name))
+        if (scrt_str_eq_cstr(name, o->props[i].name))
             return o->props[i].sval;
     }
     return 0;
@@ -170,10 +170,10 @@ find_prop(struct toy_obj *o, struct moo_str *name)
  ****************************************************************/
 
 struct moo_prop *
-__moo_prop_get(const char *obj, struct moo_str *prop)
+__moo_prop_get(const char *obj, struct scrt_str *prop)
 {
     struct toy_obj *o = find_obj(obj);
-    struct moo_prop *p = __moo_arena_alloc(8);
+    struct moo_prop *p = __scrt_arena_alloc(8);
 
     if (!o) {
         p->tag = MOO_T_INT;
@@ -192,7 +192,7 @@ __moo_prop_get(const char *obj, struct moo_str *prop)
 }
 
 void
-__moo_prop_set(const char *obj, struct moo_str *prop, int val)
+__moo_prop_set(const char *obj, struct scrt_str *prop, int val)
 {
 }
 
@@ -232,7 +232,7 @@ __moo_obj_location(const char *obj)
     return 0;
 }
 
-struct moo_list *
+struct scrt_list *
 __moo_obj_contents(const char *obj)
 {
     int found[16];
@@ -249,7 +249,7 @@ __moo_obj_contents(const char *obj)
         }
     }
 
-    struct moo_list *l = __moo_arena_alloc(4 + nfound * 4);
+    struct scrt_list *l = __scrt_arena_alloc(4 + nfound * 4);
 
     l->count = nfound;
     for (int i = 0; i < nfound; i++)
@@ -258,14 +258,14 @@ __moo_obj_contents(const char *obj)
 }
 
 void
-__moo_verb_call(const char *obj, struct moo_str *verb, int argc, int typemask,
+__moo_verb_call(const char *obj, struct scrt_str *verb, int argc, int typemask,
                 ...)
 {
     (void)typemask;
-    if (moo_str_eq_cstr(verb, "tell") && argc >= 1) {
+    if (scrt_str_eq_cstr(verb, "tell") && argc >= 1) {
         __builtin_va_list ap;
         __builtin_va_start(ap, typemask);
-        struct moo_str *msg = __builtin_va_arg(ap, struct moo_str *);
+        struct scrt_str *msg = __builtin_va_arg(ap, struct scrt_str *);
         __builtin_va_end(ap);
         if (msg)
             write(1, msg->data, msg->len);
@@ -274,7 +274,7 @@ __moo_verb_call(const char *obj, struct moo_str *verb, int argc, int typemask,
 }
 
 int
-__moo_obj_has_prop(const char *obj, struct moo_str *name)
+__moo_obj_has_prop(const char *obj, struct scrt_str *name)
 {
     struct toy_obj *o = find_obj(obj);
 
@@ -284,9 +284,9 @@ __moo_obj_has_prop(const char *obj, struct moo_str *name)
 }
 
 int
-__moo_obj_has_verb(const char *obj, struct moo_str *name)
+__moo_obj_has_verb(const char *obj, struct scrt_str *name)
 {
-    if (moo_str_eq_cstr(name, "tell"))
+    if (scrt_str_eq_cstr(name, "tell"))
         return 1;
     return 0;
 }

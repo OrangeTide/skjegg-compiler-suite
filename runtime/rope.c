@@ -1,22 +1,22 @@
-/* rope.c : runtime rope operations for MooScript (m68k target) */
+/* rope.c : scrt neutral rope runtime. */
 
-struct moo_rope_seg {
+struct scrt_rope_seg {
     const char *ptr;
     int len;
 };
 
-struct moo_rope {
+struct scrt_rope {
     int count;
-    struct moo_rope_seg segs[];
+    struct scrt_rope_seg segs[];
 };
 
-extern void *__moo_arena_alloc(int size);
+extern void *__scrt_arena_alloc(int size);
 
-struct moo_rope *
-__moo_str_concat(struct moo_rope *a, struct moo_rope *b)
+struct scrt_rope *
+__scrt_str_concat(struct scrt_rope *a, struct scrt_rope *b)
 {
     int total = a->count + b->count;
-    struct moo_rope *r = __moo_arena_alloc(4 + total * 8);
+    struct scrt_rope *r = __scrt_arena_alloc(4 + total * 8);
     int j = 0;
 
     r->count = total;
@@ -28,7 +28,7 @@ __moo_str_concat(struct moo_rope *a, struct moo_rope *b)
 }
 
 int
-__moo_str_eq(struct moo_rope *a, struct moo_rope *b)
+__scrt_str_eq(struct scrt_rope *a, struct scrt_rope *b)
 {
     int alen = 0, blen = 0;
     int ai = 0, ao = 0, bi = 0, bo = 0;
@@ -63,7 +63,7 @@ __moo_str_eq(struct moo_rope *a, struct moo_rope *b)
 }
 
 int
-__moo_str_len(struct moo_rope *s)
+__scrt_str_len(struct scrt_rope *s)
 {
     int len = 0;
 

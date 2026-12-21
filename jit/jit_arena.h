@@ -3,7 +3,7 @@
 
    Under LP64 (every x86-64 and arm64 JIT) a guest pointer is a full 64-bit host
    pointer, so the JIT's data, code, and stack regions, and the runtime arena a
-   guest reaches through __moo_arena_alloc, live anywhere.  On a 32-bit host (the
+   guest reaches through __scrt_arena_alloc, live anywhere.  On a 32-bit host (the
    rv32/ColdFire cross JITs) every such region is low by construction.
    kp_map_low() gets a region for either model (the name is historical).
 

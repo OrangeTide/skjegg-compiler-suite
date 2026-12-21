@@ -373,14 +373,14 @@ __lshrdi3:
 .Llshr_done:
 	jr	$ra
 
-/* void *__moo_arena_alloc(int size);
+/* void *__scrt_arena_alloc(int size);
  *   Bump allocator.  Aligns size up to 4 bytes.  Returns pointer in $v0. */
-	.globl __moo_arena_alloc
-__moo_arena_alloc:
+	.globl __scrt_arena_alloc
+__scrt_arena_alloc:
 	addiu	$a0, $a0, 7
 	li	$t1, -8
 	and	$a0, $a0, $t1		/* round size up to 8 */
-	la	$t0, __moo_arena_ptr
+	la	$t0, __scrt_arena_ptr
 	lw	$t2, 0($t0)		/* $t2 = current pointer */
 	addiu	$t2, $t2, 7
 	and	$t2, $t2, $t1		/* 8-align the base (return value) */
@@ -389,10 +389,10 @@ __moo_arena_alloc:
 	move	$v0, $t2
 	jr	$ra
 
-/* void __moo_arena_reset(void); */
-	.globl __moo_arena_reset
-__moo_arena_reset:
-	la	$t0, __moo_arena_ptr
+/* void __scrt_arena_reset(void); */
+	.globl __scrt_arena_reset
+__scrt_arena_reset:
+	la	$t0, __scrt_arena_ptr
 	la	$t1, __moo_arena
 	sw	$t1, 0($t0)
 	jr	$ra
@@ -506,7 +506,7 @@ __cont_mark_sp:
 	.globl	__cont_arena_ptr
 __cont_arena_ptr:
 	.word	__cont_arena
-__moo_arena_ptr:
+__scrt_arena_ptr:
 	.word	__moo_arena
 
 	.bss

@@ -11,27 +11,27 @@
 
 .text
 
-.globl __moo_arena_alloc
-.globl __moo_arena_reset
+.globl __scrt_arena_alloc
+.globl __scrt_arena_reset
 .globl clock_gettime
 .globl getrandom
 .globl nanosleep
 
-# void *__moo_arena_alloc(int size);  bump allocator, 8-byte aligned result.
-__moo_arena_alloc:
+# void *__scrt_arena_alloc(int size);  bump allocator, 8-byte aligned result.
+__scrt_arena_alloc:
     mov     eax, edi               # size, zero-extended into rax
     add     rax, 7
     and     rax, -8                # round the request up to 8 bytes
-    mov     rcx, [rip+__moo_arena_ptr]
+    mov     rcx, [rip+__scrt_arena_ptr]
     lea     rdx, [rcx+rax]
-    mov     [rip+__moo_arena_ptr], rdx
+    mov     [rip+__scrt_arena_ptr], rdx
     mov     rax, rcx               # return the old pointer
     ret
 
-# void __moo_arena_reset(void);
-__moo_arena_reset:
+# void __scrt_arena_reset(void);
+__scrt_arena_reset:
     lea     rax, [rip+__moo_arena]
-    mov     [rip+__moo_arena_ptr], rax
+    mov     [rip+__scrt_arena_ptr], rax
     ret
 
 # int clock_gettime(int clk_id, void *ts) - args already in rdi/rsi
@@ -54,7 +54,7 @@ nanosleep:
 
 .data
     .align 8
-__moo_arena_ptr:
+__scrt_arena_ptr:
     .quad __moo_arena
 
 .bss

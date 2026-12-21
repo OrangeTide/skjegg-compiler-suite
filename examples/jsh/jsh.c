@@ -3,8 +3,11 @@
 /* Introduction
  * ============
  *
- * A subset of Bourne shell for tiny systems.
- * Roughly Unix V7 sh, plus &&/|| and $() arithmetic.
+ * A subset of the POSIX shell for tiny systems. Beyond the V7 Bourne shell it
+ * adds functions with local variables, $(( )) arithmetic and the $( ) command
+ * substitution syntax (no V7 backticks); it keeps the V7 control structures,
+ * && / || lists, until, pipelines and here-documents, and omits command-line
+ * globbing, [[ ]], arrays and job control.
  * Implemented as a hand-written recursive descent parser.
  *
  * Grammar
@@ -80,9 +83,12 @@
  * -----------------------------------------
  *
  * - Variables ($var, $1, $@, $#, $?, $$)
- * - Control flow (if/elif/else/fi, while/do/done, for/in/do/done,
- *   case/esac)
+ * - Control flow (if/elif/else/fi, while/do/done, until/do/done,
+ *   for/in/do/done, case/esac)
  * - Functions (NAME() { list; })
+ * - Built-ins true, false and : for a status without a program
+ * - export NAME[=value] to pass a variable to child processes
+ * - Comments (# to end of line) in command position
  * - && / || short-circuit lists
  * - Here-documents (<<WORD)
  * - Subshells ( list )
@@ -120,8 +126,10 @@
  *     for the call's arguments and a local-variable frame per call
  * [x] variables, both global and local (the `local` built-in declares names in
  *     the current function frame)
- * [ ] remaining built-ins: export, set, eval, exec, dot (.), colon (:), test/[
- *     (break, continue, return, local and kill are done)
+ * [ ] remaining built-ins: eval, exec, dot (.), test/[
+ *     (break, continue, return, local, export, set, true, false and : are
+ *     done; kill is a built-in only where the platform defines PORT_HAVE_KILL,
+ *     otherwise it resolves as an external command)
  *
  * References
  * ----------
@@ -130,155 +138,12 @@
  *
  */
 
-#ifdef JOS
-/*
- * JOS build. The kernel has no POSIX layer, so pull in the JOS user API
- * (u.h) plus the extended libc (clib.h: string, malloc, printf, setjmp),
- * then shim the few POSIX names this file still refers to. The process and
- * terminal layers are handled separately, guarded by JOS below: there is no
- * fork (fork constructs degrade to spawn), and the console is cooked in the
- * kernel, so the terminal calls are stubbed to no-ops via isatty() == 0.
- */
-#include "u.h"
-#include "clib.h"
+/* The single source of truth for the version. The @version tag marks the line
+ * for the Makefile, which pulls the number out with sed; the shell itself
+ * prints it for `jsh --version`. */
+#define JSH_VERSION "1.0.0"	/* @version */
 
-typedef int pid_t;
-
-#define STDIN_FILENO	0
-#define STDOUT_FILENO	1
-#define STDERR_FILENO	2
-
-/* await() reports success as an empty exit string; encode it as a wstatus so
- * the shared status helpers keep working. */
-#define WIFEXITED(s)	1
-#define WEXITSTATUS(s)	((s) >> 8)
-#define WIFSIGNALED(s)	0
-#define WTERMSIG(s)	0
-
-/* Terminal control is a no-op here: isatty() returns 0, so init_term and the
- * raw/restore pair below take their early returns and never touch these. */
-struct termios {
-	int	c_lflag;
-	int	c_cc[8];
-};
-#define ICANON		0000002
-#define ECHO		0000010
-#define VMIN		6
-#define VTIME		5
-#define TCSANOW		0
-
-static int isatty(int fd) { (void)fd; return 0; }
-static int tcgetattr(int fd, struct termios *t) { (void)fd; (void)t; return 0; }
-static int tcsetattr(int fd, int act, const struct termios *t)
-	{ (void)fd; (void)act; (void)t; return 0; }
-
-#elif defined(SKJEGG)
-/*
- * skjegg build. jsh runs as a guest under skj-run, one sandbox per process,
- * over skjegg's freestanding libc and the fs/ layer. Like JOS there is no
- * fork: a command spawns a fresh sandbox (SKJ_SYS_SPAWNV) and the shell waits
- * on its handle (SKJ_SYS_WAIT). A child inherits no fds; its 0/1/2 come from an
- * fd map the shell fills from its own descriptors, a pipe, or a redirect. The
- * console is line-cooked by the host, so the terminal calls are no-ops and
- * isatty() returns 0, taking the cooked reader path shared with JOS.
- */
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <setjmp.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <dirent.h>
-#include <unistd.h>
-#include "fs.h"
-
-typedef int pid_t;
-
-#define STDIN_FILENO	0
-#define STDOUT_FILENO	1
-#define STDERR_FILENO	2
-
-/* skj_wait() returns the child's exit code; encode it as a wstatus so the
- * shared status helpers keep working, with the two high sentinels mapped by the
- * wait wrapper before they ever reach these. */
-#define WIFEXITED(s)	1
-#define WEXITSTATUS(s)	((s) >> 8)
-#define WIFSIGNALED(s)	0
-#define WTERMSIG(s)	0
-
-/* Terminal control is a no-op: the host console is cooked, so isatty() is 0 and
- * init_term/restore_term take their early returns and never touch these. */
-struct termios {
-	int	c_lflag;
-	int	c_cc[8];
-};
-#define ICANON		0000002
-#define ECHO		0000010
-#define VMIN		6
-#define VTIME		5
-#define TCSANOW		0
-
-static int isatty(int fd) { (void)fd; return 0; }
-static int tcgetattr(int fd, struct termios *t) { (void)fd; (void)t; return 0; }
-static int tcsetattr(int fd, int act, const struct termios *t)
-	{ (void)fd; (void)act; (void)t; return 0; }
-
-/* No process namespace: a "pid" is a spawn handle, and $$ is a fixed id. */
-static int getpid(void) { return 1; }
-
-/* cd moves the current mount's directory through the fs/ layer. */
-static int chdir(const char *path) { return fs_chdir(path); }
-
-/* The emulator-private lifecycle calls and the fd primitives, from the per-arch
- * syscall seam and the fs/ layer. */
-extern unsigned skj_spawnv(const void *req);
-extern unsigned skj_wait(unsigned handle);
-extern unsigned skj_kill(unsigned handle, unsigned status);
-extern int sched_yield(void);
-int pipe(int fd[2]);
-
-/* The spawn/wait ABI constants, as the emulator defines them (emu/sched.h).
- * A guest knows the values; it does not include the emulator-private header. */
-#define SKJ_SPAWN_FLAG_SHARE_MOUNTS 0x1u
-#define SKJ_WAIT_BADHANDLE          0xffffffffu
-#define SKJ_WAIT_WOULDBLOCK         0xfffffffeu
-
-/* When >= 0, a spawned command's stdout (its default slot 1, if not otherwise
- * placed) is sent to this fd. Command substitution uses it for the compound
- * body path, so a spawned command's output reaches the capture pipe without a
- * dup2 the model lacks. */
-static int cmdsub_out_fd = -1;
-
-/* Which shell fd becomes a spawned child's slot k; -1 means the shell's own fd
- * k. Redirections and pipe ends fill this and the spawn turns it into the fd
- * map. Defined here so command substitution can build one too. */
-struct fdplan {
-    int fd[3];
-};
-
-static void
-fdplan_init(struct fdplan *p)
-{
-    p->fd[0] = p->fd[1] = p->fd[2] = -1;
-}
-
-#else
-#include <ctype.h>
-#include <errno.h>
-#include <fcntl.h>
-#include <limits.h>
-#include <setjmp.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/types.h>
-#include <sys/wait.h>
-#include <termios.h>
-#include <unistd.h>
-#endif
+#include "port.h"
 
 /*****************************************************************************
  * Macros
@@ -291,10 +156,6 @@ fdplan_init(struct fdplan *p)
 /* No job table (jobs/fg/bg): `cmd &` runs fire-and-forget, reaped at the
  * prompt (POSIX) or at shell exit (the skj-run sandbox, which has no process
  * suspension, so stop/resume job control does not apply). */
-
-#ifndef _PATH_BSHELL
-#define _PATH_BSHELL    "/bin/sh"
-#endif
 
 /*****************************************************************************
  * Type definitions
@@ -319,7 +180,6 @@ enum toktype {
     T_RPAREN,   /* ) */
     T_LBRACE,   /* { */
     T_RBRACE,   /* } */
-    T_BANG,     /* ! */
     T_IF,
     T_ELSE,
     T_THEN,
@@ -328,6 +188,7 @@ enum toktype {
     T_FOR,
     T_IN,
     T_WHILE,
+    T_UNTIL,
     T_DO,
     T_DONE,
     T_CASE,
@@ -403,6 +264,7 @@ struct node_if {
 
 struct node_while {
     int type;       /* N_WHILE */
+    int negate;     /* until loops: run the body while the condition fails */
     struct node *cond;
     struct node *body;
 };
@@ -459,7 +321,14 @@ enum builtin {
     B_CONTINUE,
     B_RETURN,
     B_LOCAL,
+    B_EXPORT,
+#ifdef PORT_HAVE_KILL
     B_KILL,
+#endif
+    B_SET,
+    B_TRUE,
+    B_FALSE,
+    B_COLON,
 };
 
 /* function definition */
@@ -485,27 +354,19 @@ struct var_frame {
  * Prototypes
  ****************************************************************************/
 
-extern char **environ;
 static jmp_buf j_parser_top;
 static void die(const char *res);
 static void die_p(const char *res);
 static void drain_background(void);
-static void announce_bg(int pid);
-static void init_term(void);
-#if !defined(JOS) && !defined(SKJEGG)
-static void raw_term(void);
+#ifndef PORT_SERIAL
+static void announce_bg(port_handle pid);
 #endif
-static void restore_term(void);
+static void full_write(int fd, const void *buf, size_t n);
 static int xgetline(void);
 static void *arena_alloc(int size);
 static void arena_reset(void);
 static void *node_alloc(int size);
 static char *xstrdup(const char *s);
-#ifdef SKJEGG
-struct fdplan;
-static unsigned sk_spawn(int argc, char **argv, struct fdplan *pl);
-static unsigned sk_spawn_stage(struct node *stage, struct fdplan *base);
-#endif
 static struct node *p_program(void);
 static struct node *p_list(void);
 static struct node *p_simple_list(void);
@@ -524,8 +385,10 @@ static struct func *newfunc(const char *name, struct node *body);
 static struct func *findfunc(const char *name);
 static void freefunc(struct func *func);
 static int delfunc(const char *name);
-#if !defined(JOS) && !defined(SKJEGG)
-static pid_t spawn(int argc, char *argv[], int forked_flag);
+#ifdef PORT_HAVE_FORK
+static port_handle spawn(char *argv[], int forked_flag);
+#else
+static port_handle spawn_stage(struct node *stage, const int base[3]);
 #endif
 static int execute_tree(struct node *n, int forked_flag);
 static struct var_frame var_frame_global, *var_frame_head = &var_frame_global;
@@ -534,17 +397,22 @@ static struct var_frame var_frame_global, *var_frame_head = &var_frame_global;
  * Globals
  ****************************************************************************/
 
-static char crlf[3] = "\r\n";
+#ifdef PORT_HAS_RAW_TTY
+static char crlf[3] = "\r\n";	/* the raw reader ends a line with CR LF */
+#endif
 static const char * const prompt = "$ "; /* TODO: make this run-time configurable */
 static const char * const builtin_list[] = {
     [B_EXIT] = "exit", [B_CD] = "cd",
     [B_BREAK] = "break", [B_CONTINUE] = "continue",
     [B_RETURN] = "return", [B_LOCAL] = "local",
+    [B_EXPORT] = "export",
+#ifdef PORT_HAVE_KILL
     [B_KILL] = "kill",
+#endif
+    [B_SET] = "set",
+    [B_TRUE] = "true", [B_FALSE] = "false", [B_COLON] = ":",
 /* Not yet implemented:
- * [B_COLON] = ":",
  * [B_DOT] = ".",
- * [B_EXPORT] = "export",
  * [B_EVAL] = "eval",
  * [B_EXEC] = "exec",
  * [B_TEST] = "test",
@@ -554,10 +422,7 @@ static const char * const builtin_list[] = {
 static char linebuf[MAXLINE];
 static unsigned linebuf_len;
 static int last_line; /* xgetline() has seen an EOF, or user has typed "exit" */
-static int terminal_mode; /* true if we can use terminal functions */
-static struct termios original_term;
-static struct termios rawterm;
-static int term_initialized;
+static int terminal_mode; /* true if standard input is an interactive terminal */
 static struct token cur_tok;    /* current token */
 static struct token peek_tok;   /* look-ahead token */
 static int have_peek; /* is peek_tok valid? */
@@ -565,9 +430,6 @@ static char *lexpos; /* current position in linebuf for lexer */
 static int in_funcdef; /* set/clear when entering/leaving funcdef. this changes the allocation between arena and malloc/calloc. */
 static struct func *func_head;
 static int last_status; /* holds most recent exit status from execute_tree */
-#if !defined(JOS) && !defined(SKJEGG)
-static char filename_buf[PATH_MAX]; /* output of padvance */
-#endif
 static int silent_command_count; /* 0 = show return status */
 
 /*
@@ -610,11 +472,37 @@ static char **pos_params;
 static int pos_nparams;
 static char *pos_zero = "jsh";
 
+/*
+ * `set` installs new positional parameters into a malloc'd, NULL-terminated
+ * array owned by the current scope; pos_params then points at it. A function
+ * call saves and clears this, so a `set` inside a function affects only that
+ * call and its storage is freed when the call returns.
+ */
+static char **pos_owned;
+
+static void
+free_pos_owned(void)
+{
+    int i;
+
+    if (pos_owned == NULL)
+        return;
+    for (i = 0; pos_owned[i] != NULL; i++)
+        free(pos_owned[i]);
+    free(pos_owned);
+    pos_owned = NULL;
+}
+
 /****************************************************************************/
 
 int
 main(int argc, char *argv[])
 {
+    if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+        puts("jsh " JSH_VERSION);
+        return 0;
+    }
+
     /* the shell's own arguments become the initial positional parameters */
     if (argc > 0) {
         pos_zero = argv[0];
@@ -622,14 +510,20 @@ main(int argc, char *argv[])
         pos_nparams = argc - 1;
     }
 
-    init_term();
-#if !defined(JOS) && !defined(SKJEGG)
-    atexit(restore_term);
-#endif
+    port_init();
+    terminal_mode = port_isatty();
+    atexit(port_term_restore);
 
     while (!last_line) {
         drain_background();	/* collect finished background jobs */
-        write(STDOUT_FILENO, prompt, strlen(prompt));
+        /*
+         * Prompt only when input is interactive, so a script from a pipe or a
+         * file gets none, and its captured output stays clean. port_isatty
+         * reports this: a real terminal on a raw-tty platform, and the cooked
+         * console on a platform whose host does the line editing.
+         */
+        if (terminal_mode)
+            full_write(STDOUT_FILENO, prompt, strlen(prompt));
         if (xgetline() < 0) {
             break;
         }
@@ -645,8 +539,9 @@ main(int argc, char *argv[])
     return last_status;
 }
 
-#ifdef JOS
-/* JOS entry point: the loader and the built-in registry call jshmain. */
+#ifdef PORT_NEED_JSHMAIN
+/* Alternate entry point for a platform whose loader calls jshmain, not main
+ * (the JOS kernel's built-in registry). Enabled with -DPORT_NEED_JSHMAIN. */
 int
 jshmain(int argc, char **argv)
 {
@@ -659,20 +554,43 @@ jshmain(int argc, char **argv)
 static void
 die(const char *reason)
 {
-    restore_term();
+    port_term_restore();
     puts(reason);
     exit(1);
 }
 
 /*
- * Announce a job started in the background by printing "[pid]\n". Built with a
- * small backward fill so it needs no printf, which keeps it usable on JOS.
+ * Write all n bytes to fd, resuming after a short write. Terminal and
+ * diagnostic output is best effort, so any error just ends the loop. Consuming
+ * write()'s result here keeps every caller free of the unused-result warning
+ * without an empty cast.
  */
 static void
-announce_bg(int pid)
+full_write(int fd, const void *buf, size_t n)
 {
-    char buf[16];
-    unsigned v = (unsigned)pid;
+    const char *p = buf;
+
+    while (n > 0) {
+        long w = port_write(fd, p, (long)n);
+
+        if (w <= 0)
+            break;
+        p += (size_t)w;
+        n -= (size_t)w;
+    }
+}
+
+#ifndef PORT_SERIAL
+/*
+ * Announce a job started in the background by printing "[pid]\n". Built with a
+ * small backward fill so it needs no printf, which keeps it usable on JOS. A
+ * serial platform has no background, so this is left out there.
+ */
+static void
+announce_bg(port_handle pid)
+{
+    char buf[24];
+    unsigned long v = (unsigned long)pid;
     int i = (int)sizeof buf;
 
     buf[--i] = '\n';
@@ -682,13 +600,14 @@ announce_bg(int pid)
         v /= 10;
     } while (v);
     buf[--i] = '[';
-    write(STDOUT_FILENO, buf + i, (long)(sizeof buf - i));
+    full_write(STDOUT_FILENO, buf + i, sizeof buf - i);
 }
+#endif
 
 static void
 die_p(const char *reason)
 {
-    restore_term();
+    port_term_restore();
     perror(reason);
     exit(1);
 }
@@ -700,53 +619,62 @@ syntaxerror(const char *reason)
     longjmp(j_parser_top, 1);
 }
 
-/****************************************************************************/
-
-static void
-init_term(void)
-{
-    terminal_mode = isatty(STDIN_FILENO);
-    if (!terminal_mode) return;
-
-    if (tcgetattr(STDIN_FILENO, &original_term)) die_p("tcgetattr");
-
-    rawterm = original_term;
-    rawterm.c_lflag &= ~(ICANON | ECHO); /* clear canonical mode, disable echo */
-    rawterm.c_cc[VMIN] = 1;
-    rawterm.c_cc[VTIME] = 0;
-}
-
-#if !defined(JOS) && !defined(SKJEGG)
-static void
-raw_term(void)
-{
-    if (!terminal_mode) return;
-    if(tcsetattr(STDIN_FILENO, TCSANOW, &rawterm)) die_p("tcsetattr");
-    term_initialized = 1;
-}
-#endif
-
-static void
-restore_term(void)
-{
-    if (!terminal_mode) return;
-    if (!term_initialized) return;
-    write(STDOUT_FILENO, crlf, 1); /* write CR before going to cooked mode */
-    if (tcsetattr(STDIN_FILENO, TCSANOW, &original_term))
-        die_p("tcsetattr");
-    term_initialized = 0;
-}
-
 /*****************************************************************************
  * getline implementation
  ****************************************************************************/
 
-#if defined(JOS) || defined(SKJEGG)
+#ifdef PORT_HAS_RAW_TTY
 /*
- * JOS reader. The kernel console is cooked: it echoes input and handles line
- * editing, and read() returns at a newline. So collect bytes into linebuf
- * without switching to raw mode or echoing here (that would double up). EOF
- * with nothing pending ends the shell.
+ * Raw-tty reader: the console has no line editing of its own, so jsh puts it in
+ * raw mode (port_term_raw), echoes each byte as it arrives, and handles
+ * backspace itself. Returns the line length, or <0 at EOF with nothing typed.
+ */
+static int
+xgetline(void)
+{
+    unsigned len;
+    int e;
+    char c;
+    char *p = linebuf;
+
+    port_term_raw();
+    for (len = 0; len < MAXLINE; ) {
+        e = (int)port_read(STDIN_FILENO, &c, 1);
+        if (e < 0) die_p("read");
+        if (e == 0 || c == '\n' || c == '\r') { /* end on EOF, CR, or LF */
+            if (e == 0) last_line = 1;
+            if (terminal_mode)
+                full_write(STDOUT_FILENO, crlf, 2);
+            linebuf_len = len;
+            *p = 0;
+            port_term_restore();
+            return (int)len;
+        }
+        if (c == '\b' || c == 127) { /* Backspace/Delete */
+            if (len > 0) {
+                len--;
+                p--;
+                if (terminal_mode)
+                    full_write(STDOUT_FILENO, "\b \b", 3); /* destructive erase */
+            }
+            continue;
+        }
+        if (terminal_mode)
+            full_write(STDOUT_FILENO, &c, 1); /* echo as the user types */
+        *p++ = c;
+        len++;
+    }
+    port_term_restore();
+
+    die("overflow!");
+
+    return -1;
+}
+#else
+/*
+ * Cooked reader: the host console already echoes and edits, and port_read
+ * returns at a newline. Collect bytes into linebuf without raw mode or an echo
+ * of our own, which would double up. EOF with nothing pending ends the shell.
  */
 static int
 xgetline(void)
@@ -756,7 +684,7 @@ xgetline(void)
     char c;
 
     for (;;) {
-        e = read(STDIN_FILENO, &c, 1);
+        e = (int)port_read(STDIN_FILENO, &c, 1);
         if (e < 0)
             die_p("read");
         if (e == 0) {			/* EOF */
@@ -778,46 +706,6 @@ xgetline(void)
     linebuf[len] = '\0';
     linebuf_len = len;
     return (int)len;
-}
-#else
-/* return <0 on error, length in buffer on success */
-static int
-xgetline(void)
-{
-    unsigned len;
-    int e;
-    char c;
-    char *p = linebuf;
-
-    raw_term();
-    for (len = 0; len < MAXLINE; ) {
-        e = read(STDIN_FILENO, &c, 1);
-        if (e < 0) die_p("read");
-        /* end the line on EOF, CR, or LF */
-        if (e == 0 || c == '\n' || c == '\r') { /* CR/LF */
-            if (e == 0) last_line = 1;
-            write(STDOUT_FILENO, crlf, 2);
-            linebuf_len = len;
-            *p = 0;
-            restore_term();
-            return len;
-        }
-        if (c == '\b' || c == 127) { /* Backspace/Delete */
-            if (len > 0) {
-                len--;
-                write(STDOUT_FILENO, "\b \b", 3); /* destructive erase */
-            }
-            continue;
-        }
-        write(STDOUT_FILENO, &c, 1);
-        *p++ = c;
-        len++;
-    }
-    restore_term();
-
-    die("overflow!");
-
-    return -1;
 }
 #endif
 
@@ -972,42 +860,6 @@ xstrdup(const char *s)
     return out;
 }
 
-#if !defined(JOS) && !defined(SKJEGG)
-/*
- * padvance - PATH advance utility
- *
- * writes the next entry at pathp to filename_buf, appends cmd.
- *
- * TODO: return -1 on an error.
- */
-static int
-padvance(const char **pathp, const char *cmd)
-{
-    static const char *colon = ":";
-    int len, cmdlen;
-    const char *start = *pathp, *cur;
-
-    len = strcspn(start, colon);
-    cur = start + len;
-    *pathp = *cur == ':' ? cur + 1 : NULL;
-
-    cmdlen = strlen(cmd);
-
-    if (len + 1 + cmdlen >= PATH_MAX) {
-        errno = ENAMETOOLONG;
-        return -1;
-    }
-
-    memcpy(filename_buf, start, len);
-    if (len && filename_buf[len - 1] != '/') { /* append / if the path element lacks one */
-        filename_buf[len++] = '/';
-    }
-    memcpy(filename_buf + len, cmd, cmdlen + 1); // include \0
-
-    return len + cmdlen;
-}
-#endif /* !JOS */
-
 /*****************************************************************************
  * Parser
  *
@@ -1040,7 +892,8 @@ is_keyword_tok(int tok)
 {
     return tok == T_IF || tok == T_THEN || tok == T_ELSE || tok == T_ELIF
         || tok == T_FI || tok == T_FOR || tok == T_IN || tok == T_WHILE
-        || tok == T_DO || tok == T_DONE || tok == T_CASE || tok == T_ESAC;
+        || tok == T_UNTIL || tok == T_DO || tok == T_DONE || tok == T_CASE
+        || tok == T_ESAC;
 }
 
 /*
@@ -1365,7 +1218,7 @@ p_compound_cmd(void)
     int tok = peek_token();
 
     if (tok == T_IF) { return p_if_cmd(); }
-    else if (tok == T_WHILE) { return p_while_cmd(); }
+    else if (tok == T_WHILE || tok == T_UNTIL) { return p_while_cmd(); }
     else if (tok == T_FOR) { return p_for_cmd(); }
     else if (tok == T_CASE) { return p_case_cmd(); }
     else if (tok == T_LBRACE) {
@@ -1462,7 +1315,8 @@ p_while_cmd(void)
 {
     int tok = peek_token();
 
-    if (tok != T_WHILE) return NULL; /* not a while statement */
+    if (tok != T_WHILE && tok != T_UNTIL)
+        return NULL; /* not a while or until statement */
     next_token();
 
     struct node *cond = p_list();
@@ -1472,6 +1326,7 @@ p_while_cmd(void)
 
     struct node *n = node_alloc(sizeof(struct node_while));
     n->type = N_WHILE;
+    n->while_.negate = (tok == T_UNTIL);
     n->while_.cond = cond;
     n->while_.body = body;
 
@@ -1630,6 +1485,15 @@ lex_one(struct token *tok)
     while (*lexpos == ' ' || *lexpos == '\t')
         lexpos++;
 
+    /* A '#' in command position starts a comment that runs to end of line. The
+     * newline itself stays, so it still terminates the statement. A '#' inside
+     * a word (foo#bar) is collected by the word scanner and never reaches here. */
+    if (*lexpos == '#') {
+        while (*lexpos && *lexpos != '\n')
+            lexpos++;
+        return lex_one(tok);
+    }
+
     s = lexpos;
 
     if (*s == '\0') {
@@ -1681,7 +1545,6 @@ lex_one(struct token *tok)
     case ')':  tok->type = T_RPAREN;  tok->str = s; lexpos++; return T_RPAREN;
     case '{':  tok->type = T_LBRACE;  tok->str = s; lexpos++; return T_LBRACE;
     case '}':  tok->type = T_RBRACE;  tok->str = s; lexpos++; return T_RBRACE;
-    case '!':  tok->type = T_BANG;    tok->str = s; lexpos++; return T_BANG;
     case '\n': tok->type = T_NEWLINE; tok->str = s; lexpos++; return T_NEWLINE;
     }
 
@@ -1763,6 +1626,8 @@ lex_one(struct token *tok)
         return tok->type = T_IN;
     } else if (len == 5 && !memcmp(s, "while", 5)) {
         return tok->type = T_WHILE;
+    } else if (len == 5 && !memcmp(s, "until", 5)) {
+        return tok->type = T_UNTIL;
     } else if (len == 4 && !memcmp(s, "case", 4)) {
         return tok->type = T_CASE;
     } else if (len == 4 && !memcmp(s, "esac", 4)) {
@@ -2032,6 +1897,29 @@ set_var(const char *var, const char *value)
     struct var_frame *frame = find_var_frame(var);
 
     _set_frame_var(var, value, frame ? frame : &var_frame_global);
+    /* An exported variable keeps a copy in the process environment, which a
+     * spawned child inherits. A name already there is exported, so a later
+     * assignment must update it. */
+    if (port_getenv(var) != NULL)
+        port_setenv(var, value);
+}
+
+/*
+ * export_var - copy a shell variable into the process environment.
+ *
+ * A name already in the environment stays exported: a plain assignment to it
+ * (set_var) keeps the environment copy current. With no shell value and none in
+ * the environment, the name is exported empty, so a value assigned later takes
+ * effect.
+ */
+static void
+export_var(const char *name)
+{
+    const char *val = get_var(name);
+
+    if (val == NULL)
+        val = port_getenv(name);
+    port_setenv(name, val ? val : "");
 }
 
 /*****************************************************************************
@@ -2216,7 +2104,7 @@ capture_command(const char *text)
     int save_have = have_peek;
     struct node *tree;
     char *out;
-    int p[2], total = 0, r;
+    int total = 0, r;
 
     /* parse the substitution text with a saved/restored lexer state */
     lexpos = (char *)text;
@@ -2229,32 +2117,85 @@ capture_command(const char *text)
 
     out = arena_alloc(CMDSUB_MAX);
     out[0] = '\0';
-    if (pipe(p) < 0)
+
+#ifdef PORT_SERIAL
+    /*
+     * No pipe on a serial platform: run the body with stdout to a temporary
+     * file, then read the file back. The body runs to completion before the
+     * read, so any output size is fine.
+     */
+    {
+        char tmp[JSH_TMPMAX];
+        int wfd, rfd, save1;
+
+        if (!port_tmpname(tmp, sizeof tmp))
+            return out;
+        wfd = port_open_write(tmp, 0);
+        if (wfd < 0)
+            return out;
+        save1 = port_dup(1);
+        port_dup2(wfd, 1);
+        port_close(wfd);
+        execute_tree(tree, 0);
+        port_dup2(save1, 1);
+        port_close(save1);
+        rfd = port_open_read(tmp);
+        if (rfd >= 0) {
+            while (total < CMDSUB_MAX - 1 &&
+                   (r = (int)port_read(rfd, out + total, CMDSUB_MAX - 1 - total)) > 0)
+                total += r;
+            port_close(rfd);
+        }
+        port_remove(tmp);
+    }
+#else
+  {
+    int p[2];
+
+    if (port_pipe(p) < 0)
         return out;
 
-#if defined(SKJEGG)
+#ifdef PORT_SELF_FD_REBIND
+    /*
+     * The shell can rebind its own fd 1 onto the pipe, so run the whole body in
+     * place with stdout captured, then drain. A command that forks or spawns
+     * inside inherits the redirected fd 1.
+     */
+    {
+        int save1 = port_dup(1);
+
+        port_dup2(p[1], 1);
+        port_close(p[1]);
+        execute_tree(tree, 0);
+        port_dup2(save1, 1);	/* write end now closed: the reader sees EOF */
+        port_close(save1);
+    }
+    while (total < CMDSUB_MAX - 1 &&
+           (r = (int)port_read(p[0], out + total, CMDSUB_MAX - 1 - total)) > 0)
+        total += r;
+    port_close(p[0]);
+#else
+    /*
+     * No self-rebind: a spawned child's fds come only from the map passed to
+     * port_spawn. Spawn a simple command with its stdout on the pipe, draining
+     * as it writes so a large output never deadlocks. Run a compound body in
+     * place with port_cmdsub_out routing each spawned child's stdout to the
+     * pipe; its output must fit the pipe buffer, since the shell drains after.
+     */
     {
         struct node *inner = tree;
-        char chunk[512];
 
         while (inner != NULL && inner->type == N_REDIR)
             inner = inner->redir.cmd;
         if (inner != NULL && inner->type == N_CMD) {
-            /*
-             * The common case, a simple command: spawn it with its stdout on
-             * the pipe and drain the pipe as the child writes, keeping the
-             * first CMDSUB_MAX bytes and discarding the rest. Draining as we go
-             * means a child with large output never blocks on a full pipe while
-             * the shell waits, so there is no deadlock at any output size.
-             */
-            struct fdplan pl;
-            unsigned h;
+            int base[3] = { -1, -1, -1 };
+            char chunk[512];
+            port_handle h;
 
-            fdplan_init(&pl);
-            pl.fd[1] = p[1];
-            h = sk_spawn_stage(tree, &pl);
-            close(p[1]);
-            while ((r = read(p[0], chunk, sizeof chunk)) > 0) {
+            base[1] = p[1];
+            h = spawn_stage(tree, base);
+            port_close(p[1]);
+            while ((r = (int)port_read(p[0], chunk, sizeof chunk)) > 0) {
                 int room = CMDSUB_MAX - 1 - total;
                 if (room > 0) {
                     int nb = r < room ? r : room;
@@ -2262,48 +2203,25 @@ capture_command(const char *text)
                     total += nb;
                 }
             }
-            close(p[0]);
-            if (h)
-                jsh_wait_for((int)h);
+            port_close(p[0]);
+            if (h > 0) {
+                int ws;
+                port_wait(h, &ws);
+            }
         } else {
-            /*
-             * A compound body (a list or pipeline): route each spawned
-             * command's stdout through the cmdsub_out_fd hook and run it
-             * synchronously. The output must fit the pipe buffer here, since the
-             * shell waits before reading. Save and restore the hook so a nested
-             * $() cannot clobber this capture.
-             */
-            int saved = cmdsub_out_fd;
-
-            cmdsub_out_fd = p[1];
+            port_cmdsub_out(p[1]);
             execute_tree(tree, 0);
-            cmdsub_out_fd = saved;
-            close(p[1]);
+            port_cmdsub_out(-1);
+            port_close(p[1]);
             while (total < CMDSUB_MAX - 1 &&
-                   (r = read(p[0], out + total, CMDSUB_MAX - 1 - total)) > 0)
+                   (r = (int)port_read(p[0], out + total, CMDSUB_MAX - 1 - total)) > 0)
                 total += r;
-            close(p[0]);
+            port_close(p[0]);
         }
     }
-#else
-    {
-        int save1 = dup(1);
-        close(1);
-        dup(p[1]);		/* fd 1 -> pipe write end */
-        close(p[1]);
-
-        execute_tree(tree, 0);
-
-        close(1);		/* drop the write end so the reader sees EOF */
-        dup(save1);
-        close(save1);
-    }
-
-    while (total < CMDSUB_MAX - 1 &&
-           (r = read(p[0], out + total, CMDSUB_MAX - 1 - total)) > 0)
-        total += r;
-    close(p[0]);
-#endif
+#endif /* PORT_SELF_FD_REBIND */
+  }
+#endif /* PORT_SERIAL */
 
     while (total > 0 && out[total - 1] == '\n')
         total--;			/* strip trailing newlines */
@@ -2315,19 +2233,19 @@ capture_command(const char *text)
  * expand_string - expand variables and process quoting in a word.
  *
  * Quoting rules:
- * - Single quotes '...': copy literally, no expansion
- * - Double quotes "...": expand $var inside, literal everything else
- * - Backslash \x: copy x literally (outside single quotes)
- * - $NAME, ${NAME}: expand variable
- * - $?: last exit status
- * - $$: shell pid
- * - $0-$9, ${N}: positional parameters ($0 is the shell or function name)
- * - $#, ${#}: number of positional parameters
- * - $@ / $*: all positional parameters (field-split when unquoted; emitted
+ * - Single quotes '...' -- copy literally, no expansion
+ * - Double quotes "..." -- expand $var inside, literal everything else
+ * - Backslash \x -- copy x literally (outside single quotes)
+ * - $NAME, ${NAME} -- expand variable
+ * - $? -- last exit status
+ * - $$ -- shell pid
+ * - $0-$9, ${N} -- positional parameters ($0 is the shell or function name)
+ * - $#, ${#} -- number of positional parameters
+ * - $@ / $* -- all positional parameters (field-split when unquoted; emitted
  *   directly rather than through a single value, since they span several words)
- * - $(cmd): command substitution; $((expr)): arithmetic
- * - $NAME, ${NAME}: shell variable
- * - Everything else: copy through
+ * - $(cmd) -- command substitution; $((expr)) -- arithmetic
+ * - $NAME, ${NAME} -- shell variable
+ * - Everything else -- copy through
  *
  * Returns arena-allocated expanded string.
  */
@@ -2360,17 +2278,17 @@ restart:
 #define EMIT(c) EMITF((c), 0)
 
     while (*s) {
-        /* single quote toggle: not inside double quotes */
+        /* single quote toggle -- not inside double quotes */
         if (*s == '\'' && quoting != 2) {
             quoting = (quoting == 1) ? 0 : 1;
             s++;
-        } else if (*s == '"' && quoting != 1) { /* double quote toggle: not inside single quotes */
+        } else if (*s == '"' && quoting != 1) { /* double quote toggle -- not inside single quotes */
             quoting = (quoting == 2) ? 0 : 2;
             s++;
         } else if (quoting == 1) { /* inside single quotes, everything is literal */
             EMIT(*s);
             s++;
-        } else if (*s == '\\' && s[1]) { /* backslash escape: outside single quotes */
+        } else if (*s == '\\' && s[1]) { /* backslash escape -- outside single quotes */
             s++;
             EMIT(*s);
             s++;
@@ -2379,17 +2297,17 @@ restart:
             value = NULL;
 
             if (*s == '?') {
-                /* $?: last exit status */
+                /* $? -- last exit status */
                 snprintf(num_buf, sizeof(num_buf), "%d", last_status);
                 value = num_buf;
                 s++;
             } else if (*s == '$') {
-                /* $$: shell pid */
-                snprintf(num_buf, sizeof(num_buf), "%d", (int)getpid());
+                /* $$ -- shell pid */
+                snprintf(num_buf, sizeof(num_buf), "%d", port_getpid());
                 value = num_buf;
                 s++;
             } else if (s[0] == '(' && s[1] == '(') {
-                /* $((expr)): arithmetic. Evaluate, then skip past the
+                /* $((expr)) -- arithmetic. Evaluate, then skip past the
                  * matching )) by tracking paren depth from 2. */
                 int depth = 2;
                 s += 2;
@@ -2401,7 +2319,7 @@ restart:
                     s++;
                 }
             } else if (*s == '(') {
-                /* $(cmd), command substitution: run cmd, insert its output */
+                /* $(cmd) -- command substitution: run cmd, insert its output */
                 int depth = 1;
                 const char *cstart;
                 char *ctext;
@@ -2421,12 +2339,12 @@ restart:
                 if (*s == ')') s++;	/* consume ')' */
                 value = capture_command(ctext);
             } else if (*s == '#') {
-                /* $#: number of positional parameters */
+                /* $# -- number of positional parameters */
                 snprintf(num_buf, sizeof(num_buf), "%d", pos_nparams);
                 value = num_buf;
                 s++;
             } else if (*s == '@' || *s == '*') {
-                /* $@ / $*: all positional parameters, space separated */
+                /* $@ / $* -- all positional parameters, space separated */
                 int k, f = (quoting == 0) ? 1 : 0;
 
                 for (k = 0; k < pos_nparams; k++) {
@@ -2487,7 +2405,7 @@ restart:
                 name_buf[namelen] = '\0';
                 value = get_var(name_buf);
             } else {
-                /* bare $ at end or before non-name char: literal $ */
+                /* bare $ at end or before non-name char -- literal $ */
                 EMIT('$');
                 continue;
             }
@@ -2506,7 +2424,7 @@ restart:
         }
     }
 
-    NEED(0); /* ensure room for nul */
+    if (plen == 0) { baselen *= 2; goto restart; } /* ensure room for the nul */
     *p = '\0';
     if (mask)
         mask[p - base] = 0;
@@ -2555,6 +2473,8 @@ expand_fields(const char *s, char **argv, int *argc, int max)
     char *mask, *exp;
     const char *ifs;
     int i = 0, produced = 0;
+    int mark = arena_off;	/* expand_core's scratch (exp, mask) starts here */
+    int first = *argc;		/* the first field this call appends */
 
     exp = expand_core(s, &mask);
     ifs = cur_ifs();
@@ -2584,6 +2504,27 @@ expand_fields(const char *s, char **argv, int *argc, int max)
     if (!produced && exp[0] == '\0' &&
         (strchr(s, '"') != NULL || strchr(s, '\'') != NULL) && *argc < max)
         argv[(*argc)++] = exp;
+
+    /*
+     * The field strings are copied out of exp, so expand_core's scratch (the
+     * exp and mask buffers, at least 512 bytes a word) is now dead. Shift this
+     * call's fields down over it and drop the bump pointer, so a command or a
+     * `for` list with many words costs only its field bytes, not the scratch.
+     */
+    if (*argc == first) {
+        arena_off = mark;		/* no field produced: drop all scratch */
+    } else if (argv[first] == &arena[mark]) {
+        arena_off = mark + 1;		/* the empty field is exp[0]; keep its NUL */
+    } else {
+        char *wfirst = argv[first];
+        int wbytes = arena_off - (int)(wfirst - arena);
+        int k;
+
+        memmove(&arena[mark], wfirst, (unsigned)wbytes);
+        for (k = first; k < *argc; k++)
+            argv[k] = &arena[mark] + (argv[k] - wfirst);
+        arena_off = mark + wbytes;
+    }
 }
 
 /*
@@ -2650,7 +2591,7 @@ try_builtin(char *argv[])
         break;
     case B_CD: /* built-in command: cd */
         if (argv[1]) {
-            if (chdir(argv[1]) < 0) {
+            if (port_chdir(argv[1]) < 0) {
                 perror(argv[1]);
                 last_status = 1;
             }
@@ -2661,7 +2602,7 @@ try_builtin(char *argv[])
     case B_BREAK:    /* break [n]: exit the n innermost enclosing loops */
     case B_CONTINUE: /* continue [n]: skip to the next pass of the nth loop */
         if (loop_depth == 0) {
-            write(STDOUT_FILENO, argv[0], (long)strlen(argv[0]));
+            full_write(STDOUT_FILENO, argv[0], strlen(argv[0]));
             puts(": only meaningful in a loop");
             last_status = 1;
         } else {
@@ -2677,7 +2618,7 @@ try_builtin(char *argv[])
         break;
     case B_RETURN: /* return [n]: leave the current function with status n */
         if (func_depth == 0) {
-            write(STDOUT_FILENO, argv[0], (long)strlen(argv[0]));
+            full_write(STDOUT_FILENO, argv[0], strlen(argv[0]));
             puts(": only meaningful in a function");
             last_status = 1;
         } else {
@@ -2689,7 +2630,7 @@ try_builtin(char *argv[])
         break;
     case B_LOCAL: /* local NAME[=value] ...: declare vars in the function frame */
         if (func_depth == 0) {
-            write(STDOUT_FILENO, argv[0], (long)strlen(argv[0]));
+            full_write(STDOUT_FILENO, argv[0], strlen(argv[0]));
             puts(": only meaningful in a function");
             last_status = 1;
         } else {
@@ -2707,373 +2648,163 @@ try_builtin(char *argv[])
             last_status = 0;
         }
         break;
+#ifdef PORT_HAVE_KILL
     case B_KILL: /* kill HANDLE [status]: terminate a child the shell spawned */
-#ifdef SKJEGG
         if (argv[1]) {
-            unsigned status = argv[2] ? (unsigned)atoi(argv[2]) : 1u;
-            skj_kill((unsigned)atoi(argv[1]), status);
-            last_status = 0;
+            int status = argv[2] ? atoi(argv[2]) : 1;
+
+            if (port_kill((port_handle)atol(argv[1]), status) == 0) {
+                last_status = 0;
+            } else {
+                puts("kill: not supported in this build");
+                last_status = 1;
+            }
         } else {
             puts("usage: kill handle [status]");
             last_status = 1;
         }
-#else
-        puts("kill: not supported in this build");
-        last_status = 1;
+        break;
 #endif
+    case B_EXPORT: /* export NAME[=value] ...: mark vars for the environment */
+        if (argv[1] == NULL) {
+            char **env = port_environ();
+            int i;
+
+            for (i = 0; env[i]; i++)
+                printf("export %s\n", env[i]);
+        } else {
+            int i;
+
+            for (i = 1; argv[i]; i++) {
+                char *eq = strchr(argv[i], '=');
+
+                if (eq) {
+                    *eq = '\0';         /* split NAME from value */
+                    set_var(argv[i], eq + 1);
+                    export_var(argv[i]);
+                    *eq = '=';          /* leave the word intact */
+                } else {
+                    export_var(argv[i]);
+                }
+            }
+        }
+        last_status = 0;
+        break;
+    case B_SET: /* set [--] [arg ...]: replace the positional parameters */
+        {
+            char **start = argv + 1;
+            int count = 0, i;
+
+            if (start[0] != NULL && strcmp(start[0], "--") == 0)
+                start++;
+            if (start[0] == NULL) {
+                /* bare `set` leaves the parameters unchanged; the option and
+                 * variable-listing forms are not implemented. */
+                last_status = 0;
+                break;
+            }
+            while (start[count] != NULL)
+                count++;
+            {
+                char **arr = malloc((count + 1) * sizeof *arr);
+
+                for (i = 0; i < count; i++)
+                    arr[i] = xstrdup(start[i]);
+                arr[count] = NULL;
+                free_pos_owned();
+                pos_owned = arr;
+                pos_params = arr;
+                pos_nparams = count;
+            }
+            last_status = 0;
+        }
+        break;
+    case B_TRUE:  /* true, false and : set a status without running a program */
+        last_status = 0;
+        break;
+    case B_FALSE:
+        last_status = 1;
+        break;
+    case B_COLON:
+        last_status = 0;
         break;
     }
 
     return 1;
 }
 
-#ifdef JOS
-/*
- * On JOS there is no fork/exec: a command runs by spawning a fresh program
- * image (the kernel resolves a bare name against /bin, else the built-in
- * registry). jsh_launch starts one and jsh_wait_one reaps a child, returning
- * a synthetic wstatus so the shared status helpers keep working. await reaps
- * any child, which is all a synchronous foreground command needs.
- */
-static pid_t
-jsh_launch(char **argv)
-{
-    int pid = spawn(argv[0], argv);
-
-    if (pid < 0) {
-        write(STDOUT_FILENO, argv[0], (long)strlen(argv[0]));
-        puts(": not found");
-    }
-    return pid;
-}
-
-static int
-jsh_wait_one(void)
-{
-    char status[128];
-    int pid = await(status, sizeof status);
-
-    if (pid < 0)
-        return 0;
-    return status[0] ? (1 << 8) : 0;	/* nonempty exit string = failure */
-}
-
-/*
- * Wait for one specific foreground child, reaping any background jobs that
- * finish first. await reaps whichever child is ready, so loop until the wanted
- * pid comes back and drop the others; they were backgrounded and the shell does
- * not report their status here. Returns a synthetic wstatus for the wanted pid.
- */
-static int
-jsh_wait_for(int pid)
-{
-    char status[128];
-    int got;
-
-    for (;;) {
-        got = await(status, sizeof status);
-        if (got < 0)
-            return 0;	/* no children left, or a note woke us */
-        if (got == pid)
-            return status[0] ? (1 << 8) : 0;
-    }
-}
-
-/* Collect any finished background jobs without blocking (called at the prompt) */
-static void
-drain_background(void)
-{
-    while (reap() > 0)
-        ;
-}
-#elif defined(SKJEGG)
-/*
- * skjegg: spawn a fresh sandbox per command. There is no fork and no fd
- * inheritance, so a child's 0/1/2 come from an explicit fd map the shell fills
- * from its own descriptors. The program image is read from a file (a bare name
- * resolves against the bin: mount) into a buffer the host marshals into the new
- * sandbox. SKJ_SPAWN_FLAG_SHARE_MOUNTS hands the child the shell's namespace so
- * a spawned tool can reach the same files.
- */
-/*
- * The spawn descriptor is a row of pointer-width words, so an address field
- * (image, argv, fdmap) holds a guest pointer on either an ILP32 or an LP64
- * guest; the host reads each field at the guest's pointer width. Scalars just
- * occupy a word. `unsigned long` is the pointer width on every target here
- * (4 bytes on rv/cf/mips, 8 on x86-64/arm64).
- */
-struct spawn_req {
-    unsigned long size;
-    unsigned long image;
-    unsigned long image_len;
-    unsigned long argv;
-    unsigned long argc;
-    unsigned long flags;
-    unsigned long fdmap;
-    unsigned long fdmap_n;
-};
-
-/* One fd-map entry: the capability index backing a shell fd, and the id the
- * child should see it as. Matches the host's {gfd, dst} wire layout. */
-struct fdent {
-    unsigned gfd;
-    unsigned dst;
-};
-
-/* Read a whole file into a malloc'd buffer. Returns the buffer and sets *len,
- * or NULL on any error. The caller frees it after the spawn. */
-static void *
-slurp_image(const char *path, unsigned *len)
-{
-    struct stat st;
-    char *buf;
-    int fd, off = 0, n;
-
-    fd = open(path, O_RDONLY, 0);
-    if (fd < 0)
-        return NULL;
-    if (fstat(fd, &st) < 0 || st.st_size <= 0) {
-        close(fd);
-        return NULL;
-    }
-    buf = malloc((unsigned)st.st_size);
-    if (!buf) {
-        close(fd);
-        return NULL;
-    }
-    while (off < (int)st.st_size &&
-           (n = read(fd, buf + off, (int)st.st_size - off)) > 0)
-        off += n;
-    close(fd);
-    if (off != (int)st.st_size) {
-        free(buf);
-        return NULL;
-    }
-    *len = (unsigned)st.st_size;
-    return buf;
-}
-
-/* Resolve a command name to a program-image path. A name that names a mount
- * (has a ':' selector) or starts at a root ('/') is used as is; a bare name is
- * looked up in the bin: mount. */
-static const char *
-resolve_cmd(const char *name, char *buf, int cap)
-{
-    int i = 0, j = 0;
-
-    if (strchr(name, ':') || name[0] == '/')
-        return name;
-    while (j < cap - 1 && "bin:"[j]) {
-        buf[j] = "bin:"[j];
-        j++;
-    }
-    while (j < cap - 1 && name[i])
-        buf[j++] = name[i++];
-    buf[j] = '\0';
-    return buf;
-}
-
-/* Spawn one simple command with the given fd plan. Returns the child handle,
- * or 0 on failure. A NULL plan gives the child the shell's own 0/1/2. */
-static unsigned
-sk_spawn(int argc, char **argv, struct fdplan *pl)
-{
-    char pathbuf[FS_PATH_MAX];
-    const char *path;
-    struct spawn_req req;
-    struct fdent map[3];
-    struct fdplan def;
-    void *img;
-    unsigned len, h;
-    int n = 0, k;
-
-    if (!pl) {
-        fdplan_init(&def);
-        pl = &def;
-    }
-    path = resolve_cmd(argv[0], pathbuf, sizeof pathbuf);
-    img = slurp_image(path, &len);
-    if (!img)
-        return 0;
-
-    for (k = 0; k < 3; k++) {
-        int pfd, gfd;
-
-        if (pl->fd[k] >= 0)
-            pfd = pl->fd[k];                /* a redirect or pipe placed it */
-        else if (k == 1 && cmdsub_out_fd >= 0)
-            pfd = cmdsub_out_fd;            /* capturing stdout for $(...) */
-        else
-            pfd = k;                        /* the shell's own descriptor */
-
-        if (fs_fd_backing(pfd, &gfd) == 0) {
-            map[n].gfd = (unsigned)gfd;
-            map[n].dst = (unsigned)k;
-            n++;
-        }
-    }
-
-    req.size = sizeof req;
-    req.image = (unsigned long)img;
-    req.image_len = len;
-    req.argv = (unsigned long)argv;
-    req.argc = (unsigned long)argc;
-    req.flags = SKJ_SPAWN_FLAG_SHARE_MOUNTS;
-    req.fdmap = (unsigned long)map;
-    req.fdmap_n = (unsigned long)n;
-    h = skj_spawnv(&req);
-    free(img);
-    return h;
-}
-
-static pid_t
-jsh_launch(int argc, char **argv)
-{
-    unsigned h = sk_spawn(argc, argv, NULL);
-
-    if (h == 0) {
-        write(STDOUT_FILENO, argv[0], (long)strlen(argv[0]));
-        puts(": not found");
-        return -1;
-    }
-    return (pid_t)h;
-}
-
-/*
- * Wait for one specific child and return a synthetic wstatus. On the parking
- * cores skj_wait blocks until the child exits; on a core that cannot park it
- * reports WOULDBLOCK, so retry after yielding. A stale handle reads as success.
- */
-static int
-jsh_wait_for(int h)
-{
-    for (;;) {
-        unsigned st = skj_wait((unsigned)h);
-
-        if (st == SKJ_WAIT_WOULDBLOCK) {
-            sched_yield();
-            continue;
-        }
-        if (st == SKJ_WAIT_BADHANDLE)
-            return 0;
-        return (int)((st & 0xffu) << 8);
-    }
-}
-
-/* No non-blocking reap in this model; a backgrounded child is cleaned up when
- * the shell exits. The prompt-time drain is therefore a no-op. */
-static void
-drain_background(void)
-{
-}
-#else
-/*
- * tryexec - tries to execute a program then again as a shell script
+/*****************************************************************************
+ * Running a command
  *
- * if your argv[0] = "/usr/bin/prog", the first step is to execute that file directly.
- *   execve("/usr/bin/prog", { "/usr/bin/prog", NULL }, environ);
- * failing that, it prefixes with /bin/sh :
- *   execve("/bin/sh", { "/bin/sh", "/usr/bin/prog", NULL }, environ);
- *
- * return: this function does not return on success (it exec's).
- *
- * WARNING: this function assumes you have an extra argv[] entry allocated so you can prefix /bin/sh to it
- */
-static void
-tryexec(const char *file, char **argv, char **envp)
-{
-    static const char * const sh = _PATH_BSHELL;
+ * The process model has one of two shapes, chosen by the plat file and its -D
+ * flags. With fork (PORT_HAVE_FORK) a command runs as a forked child that
+ * arranges its own descriptors and exec's. Without fork a command is launched
+ * with port_spawn, told the three descriptors its child should see.
+ ****************************************************************************/
 
-    execve(file, argv, envp ? envp : environ);
-    if (errno == ENOEXEC) {
-        /* prepend /bin/sh to argv and try again */
-        *argv-- = (char*)file;
-        *argv = (char*)sh;
-        execve(sh, argv, envp ? envp : environ);
-    }
-}
-
+#ifdef PORT_HAVE_FORK
 /*
- * shellexec - search PATH, executing programs, stopping at the first successful exec()
- *
- * return: this function does not return on success (it exec's).
- *
+ * spawn - run argv as a child. With forked_flag the caller is already a forked
+ * child (a pipeline stage or a subshell), so exec in place and never return on
+ * success; otherwise fork first. Returns the child pid, or <0 on fork failure.
  */
-static void
-shellexec(char **argv, const char *path)
+static port_handle
+spawn(char *argv[], int forked_flag)
 {
-    if (!path) { errno = EINVAL; return; }
+    port_handle child;
 
-    /* do not search paths if filename already includes a directory part */
-    if (strchr(argv[0], '/')) {
-        tryexec(argv[0], argv, environ);
-        return;
+    if (forked_flag) {
+        port_child_exec(argv);		/* returns only on failure */
+        perror(argv[0]);
+        port_child_exit(127);
     }
-
-    while (path && padvance(&path, argv[0]) >= 0)
-        tryexec(filename_buf, argv, environ);
-
-    if (!errno) errno = ENOENT;
-}
-
-/*
- * spawn - fork/execv
- *
- * returns child process id (pid).
- */
-static pid_t
-spawn(int argc, char *argv[], int forked_flag)
-{
-    pid_t child;
-
-    (void)argc;
-
-    if (forked_flag)
-        child = getpid();
-    else
-        child = fork();
-
+    child = port_fork();
     if (child < 0) {
         perror("fork()");
-    } else if (!child || forked_flag) {
-        const char *path = getenv("PATH");
-        shellexec(argv, path);
+    } else if (child == 0) {
+        port_child_exec(argv);
         perror(argv[0]);
-        _exit(127);
+        port_child_exit(127);
     }
     return child;
 }
+#endif
 
-/* Collect any finished background jobs without blocking (called at the prompt) */
+/* Collect any finished background jobs without blocking (called at the prompt).
+ * A no-op on a platform that does not track background children. */
 static void
 drain_background(void)
 {
-    int status;
+    int ws;
+    port_handle who;
 
-    while (waitpid(-1, &status, WNOHANG) > 0)
+    while (port_reap_nohang(&ws, &who) > 0)
         ;
 }
-#endif /* !JOS */
 
 static void
-report_status(pid_t pid, int wstatus)
+report_status(port_handle pid, int wstatus)
 {
     if (silent_command_count) return;
-    if (WIFEXITED(wstatus)) {
-        if (WEXITSTATUS(wstatus))
-            printf("(process %d failed with status: %u)\n", (int)pid, WEXITSTATUS(wstatus));
+    if (port_ws_exited(wstatus)) {
+        if (port_ws_code(wstatus))
+            printf("(process %ld failed with status: %d)\n",
+                   (long)pid, port_ws_code(wstatus));
     } else {
-        printf("(process %d exited with signal %u)\n", (int)pid, (int)WTERMSIG(wstatus));
+        printf("(process %ld exited with signal %d)\n",
+               (long)pid, port_ws_termsig(wstatus));
     }
 }
 
 static int
-update_last_status(pid_t pid, int wstatus)
+update_last_status(port_handle pid, int wstatus)
 {
     report_status(pid, wstatus);
-    return last_status = WIFEXITED(wstatus) ? WEXITSTATUS(wstatus) : 128 + WTERMSIG(wstatus);
+    return last_status = port_ws_exited(wstatus)
+        ? port_ws_code(wstatus) : 128 + port_ws_termsig(wstatus);
 }
 
+#ifdef PORT_SELF_FD_REBIND
 static int
 redir_default_fd(int rtype)
 {
@@ -3097,20 +2828,19 @@ redir_default_fd(int rtype)
     }
     return default_fd;
 }
+#endif
 
-#ifdef JOS
 /*
- * JOS redirection. No dup2 and no open flags: open with the JOS modes, then
- * bind the result onto the target fd with the close-then-dup trick (dup
- * returns the lowest free fd, which is the target once it is closed, since
- * the shell keeps 0-2 open). '>' truncates by remove+create because QEMU's
- * Tcreate does not truncate an existing file; '>>' seeks to end. This mutates
- * the shell's own fds, so the caller must save and restore around it.
+ * redir_open - open the file for one N_REDIR node. Returns the fd and sets
+ * *slot to the descriptor the redirect binds (its explicit fd, or the default
+ * for the operator), or -1 on error after a message. The platform's port_open_*
+ * hides the open flags and any filesystem quirk such as truncation or append
+ * positioning.
  */
 static int
-do_redir(struct node *n)
+redir_open(struct node *n, int *slot)
 {
-    int target, f;
+    int fd;
 
     if (!n->redir.file) {
         puts("no filename");
@@ -3118,19 +2848,16 @@ do_redir(struct node *n)
     }
     switch (n->redir.rtype) {
     case T_GREAT:
-        target = n->redir.fd < 0 ? STDOUT_FILENO : n->redir.fd;
-        remove(n->redir.file);
-        f = create(n->redir.file, OWRITE, 0644);
+        *slot = n->redir.fd < 0 ? STDOUT_FILENO : n->redir.fd;
+        fd = port_open_write(n->redir.file, 0);
         break;
     case T_DGREAT:
-        target = n->redir.fd < 0 ? STDOUT_FILENO : n->redir.fd;
-        f = create(n->redir.file, OWRITE, 0644);
-        if (f < 0)
-            f = open(n->redir.file, OWRITE);
+        *slot = n->redir.fd < 0 ? STDOUT_FILENO : n->redir.fd;
+        fd = port_open_write(n->redir.file, 1);
         break;
     case T_LESS:
-        target = n->redir.fd < 0 ? STDIN_FILENO : n->redir.fd;
-        f = open(n->redir.file, OREAD);
+        *slot = n->redir.fd < 0 ? STDIN_FILENO : n->redir.fd;
+        fd = port_open_read(n->redir.file);
         break;
     case T_DLESS:
         die("<< not supported");
@@ -3139,134 +2866,33 @@ do_redir(struct node *n)
         die("unsupported redirection");
         return -1;
     }
-    if (f < 0) {
+    if (fd < 0) {
         perror(n->redir.file);
         return -1;
     }
-    if (f != target) {
-        close(target);
-        dup(f);			/* lands on target: the lowest free fd */
-        close(f);
-    }
-    if (n->redir.rtype == T_DGREAT)
-        seek(target, 0, 2);	/* append: SEEK_END */
-    return 0;
+    return fd;
 }
-#elif defined(SKJEGG)
-/*
- * skjegg redirection. There is no dup2 and a child does not inherit the shell's
- * fds, so a redirect is not applied to the shell. Instead the target file is
- * opened here and the fd, with the child slot it binds, is threaded into the
- * child's fd plan at spawn. '>' truncates, '>>' appends (the backend honors
- * O_APPEND per write), '<' reads. Only slots 0, 1 and 2 can be placed. Returns
- * the opened fd and sets *slot, or returns -1 on error.
- */
-static int
-sk_open_redir(struct node *n, int *slot)
-{
-    int target, f;
 
-    if (!n->redir.file) {
-        puts("no filename");
-        return -1;
-    }
-    switch (n->redir.rtype) {
-    case T_GREAT:
-        target = n->redir.fd < 0 ? STDOUT_FILENO : n->redir.fd;
-        f = open(n->redir.file, O_WRONLY | O_CREAT | O_TRUNC, 0644);
-        break;
-    case T_DGREAT:
-        target = n->redir.fd < 0 ? STDOUT_FILENO : n->redir.fd;
-        f = open(n->redir.file, O_WRONLY | O_CREAT | O_APPEND, 0644);
-        break;
-    case T_LESS:
-        target = n->redir.fd < 0 ? STDIN_FILENO : n->redir.fd;
-        f = open(n->redir.file, O_RDONLY, 0);
-        break;
-    case T_DLESS:
-        puts("jsh: << not supported");
-        return -1;
-    default:
-        puts("jsh: unsupported redirection");
-        return -1;
-    }
-    if (f < 0) {
-        perror(n->redir.file);
-        return -1;
-    }
-    if (target < 0 || target > 2) {
-        puts("jsh: redirect fd out of range");
-        close(f);
-        return -1;
-    }
-    *slot = target;
-    return f;
-}
-#else
-static int
-do_redir(struct node *n)
-{
-    int default_fd;
-    int newfd = -1;
-
-    if (!n->redir.file) {
-        puts("no filename");
-        return -1;
-    }
-    switch (n->redir.rtype) {
-    case T_GREAT:
-        default_fd = STDOUT_FILENO;
-        newfd = open(n->redir.file, O_CREAT | O_WRONLY | O_TRUNC, 0666);
-        break;
-    case T_DGREAT:
-        default_fd = STDOUT_FILENO;
-        newfd = open(n->redir.file, O_CREAT | O_WRONLY | O_APPEND, 0666);
-        break;
-    case T_LESS:
-        default_fd = STDIN_FILENO;
-        newfd = open(n->redir.file, O_RDONLY, 0666);
-        break;
-    case T_DLESS:
-        die("<< not supported");
-        return -1;
-    default:
-        die("unsupported redirection");
-        return -1;
-    }
-    if (newfd < 0) {
-        perror(n->redir.file);
-        return -1;
-    }
-
-    if (dup2(newfd, n->redir.fd < 0 ? default_fd : n->redir.fd) < 0) {
-        perror(n->redir.file);
-        close(newfd);
-        return -1;
-    }
-
-    close(newfd);
-    return 0;
-}
-#endif /* JOS */
-
-#if !defined(JOS) && !defined(SKJEGG)
+#ifdef PORT_HAVE_FORK
 static int
 is_special_builtin(struct node *n)
 {
+    const char *name;
+
     while (n && n->type == N_REDIR)
         n = n->redir.cmd;
     if (!n || n->type != N_CMD)
         return 0;
-    const char *name = n->cmd.argv[0];
+    name = n->cmd.argv[0];
     return lookup_builtin(name) >= 0;
 }
 #endif
 
-#if defined(JOS) || defined(SKJEGG)
+#ifndef PORT_HAVE_FORK
 /*
  * Flatten a pipe tree into stages in left-to-right order. The parser may nest
- * pipes either way, so recurse both sides rather than assuming a direction.
- * Returns the new stage count.
+ * pipes either way, so recurse both sides rather than assume a direction.
+ * Returns the new stage count. Used only by the spawn model's pipeline.
  */
 static int
 collect_pipe_stages(struct node *n, struct node **stages, int max, int ns)
@@ -3282,63 +2908,57 @@ collect_pipe_stages(struct node *n, struct node **stages, int max, int ns)
         stages[ns++] = n;
     return ns;
 }
+#endif
 
-#ifdef JOS
+#ifdef PORT_SELF_FD_REBIND
 /*
- * Spawn one pipeline stage. in/out are shell fds to become the stage's stdin
- * and stdout (or -1 to keep the shell's own). The shell rebinds its own fd 0
- * and 1 around the spawn, since a spawned child inherits fds 0-2, then
- * restores them. File redirs wrapping the stage are applied after the pipe
- * fds so an explicit redirect wins. Without fork, a stage must reduce to a
- * simple command; a compound stage is rejected. Returns pid, or -1.
+ * Apply one redirect to the shell's own descriptors: open the file and bind it
+ * onto the target with dup2. The caller saves and restores the target around
+ * this, since it mutates the shell's fds. Used by the fork model (in a forked
+ * child, or around a builtin) and by a no-fork platform whose spawned children
+ * inherit the shell's descriptors.
  */
 static int
-jsh_spawn_stage(struct node *n, int in, int out)
+do_redir(struct node *n)
 {
-    int save0 = -1, save1 = -1, pid;
-    struct node *cmd = n;
+    int slot, fd = redir_open(n, &slot);
 
-    if (in >= 0) { save0 = dup(0); close(0); dup(in); }
-    if (out >= 0) { save1 = dup(1); close(1); dup(out); }
-
-    while (cmd != NULL && cmd->type == N_REDIR) {
-        if (do_redir(cmd) < 0) {
-            cmd = NULL;		/* redir failed: abandon this stage */
-            break;
+    if (fd < 0)
+        return -1;
+    if (fd != slot) {
+        if (port_dup2(fd, slot) < 0) {
+            perror(n->redir.file);
+            port_close(fd);
+            return -1;
         }
-        cmd = cmd->redir.cmd;
+        port_close(fd);
     }
-    if (cmd == NULL) {
-        pid = -1;
-    } else if (cmd->type != N_CMD) {
-        puts("jsh: pipeline stage must be a simple command");
-        pid = -1;
-    } else {
-        int eargc = cmd->cmd.argc;
-        char **eargv = expand_args(&eargc, cmd->cmd.argv);
-        pid = jsh_launch(eargv);
-    }
-
-    if (out >= 0) { close(1); dup(save1); close(save1); }
-    if (in >= 0) { close(0); dup(save0); close(save0); }
-    return pid;
+    return 0;
 }
-#elif defined(SKJEGG)
+#endif
+
+#ifndef PORT_HAVE_FORK
 /*
- * Walk a stage's N_REDIR chain, opening each target and recording the fd and
- * the slot it binds into the plan. The opened fds are collected so the caller
- * can close them after the spawn. Returns the inner N_CMD node, or NULL on a
- * failed redirect or a non-simple stage.
+ * Spawn model. Walk a command's N_REDIR chain, opening each target into the fd
+ * triple port_spawn will give the child (slot k <- the opened fd, over any pipe
+ * end a caller preset). The opened fds are recorded so the caller closes them
+ * after the spawn. Returns the inner N_CMD, or NULL on a failed redirect or a
+ * non-simple command.
  */
 static struct node *
-sk_apply_redirs(struct node *n, struct fdplan *pl, int *openfds, int *nopen)
+apply_redirs_to_fds(struct node *n, int fds[3], int *openfds, int *nopen)
 {
     while (n != NULL && n->type == N_REDIR) {
-        int slot, f = sk_open_redir(n, &slot);
+        int slot, f = redir_open(n, &slot);
 
         if (f < 0)
             return NULL;
-        pl->fd[slot] = f;
+        if (slot < 0 || slot > 2) {
+            puts("jsh: redirect fd out of range");
+            port_close(f);
+            return NULL;
+        }
+        fds[slot] = f;
         openfds[(*nopen)++] = f;
         n = n->redir.cmd;
     }
@@ -3351,33 +2971,34 @@ sk_apply_redirs(struct node *n, struct fdplan *pl, int *openfds, int *nopen)
 }
 
 /*
- * Spawn one pipeline stage with the plan the pipe set up (its stdin/stdout
- * bound to the surrounding pipe ends). Stage-local redirects layer on top and
- * win. Returns the child handle, or 0.
+ * Spawn one pipeline stage. base carries the stdin/stdout the surrounding pipes
+ * assign (or -1 for the shell's own); a stage-local redirect layers on top and
+ * wins. Returns the child handle, or 0.
  */
-static unsigned
-sk_spawn_stage(struct node *stage, struct fdplan *base)
+static port_handle
+spawn_stage(struct node *stage, const int base[3])
 {
-    struct fdplan pl = *base;
-    int openfds[3], nopen = 0, i, eargc;
+    int fds[3], openfds[3], nopen = 0, i, eargc;
     struct node *cmd;
     char **eargv;
-    unsigned h;
+    port_handle h;
 
-    cmd = sk_apply_redirs(stage, &pl, openfds, &nopen);
+    fds[0] = base[0];
+    fds[1] = base[1];
+    fds[2] = base[2];
+    cmd = apply_redirs_to_fds(stage, fds, openfds, &nopen);
     if (cmd == NULL) {
         for (i = 0; i < nopen; i++)
-            close(openfds[i]);
+            port_close(openfds[i]);
         return 0;
     }
     eargc = cmd->cmd.argc;
     eargv = expand_args(&eargc, cmd->cmd.argv);
-    h = sk_spawn(eargc, eargv, &pl);
+    h = port_spawn(eargv, fds);
     for (i = 0; i < nopen; i++)
-        close(openfds[i]);
+        port_close(openfds[i]);
     return h;
 }
-#endif
 #endif
 
 /*
@@ -3479,13 +3100,13 @@ loop_ctl_stop(void)
 static int
 execute_tree(struct node *n, int forked_flag)
 {
-#if !defined(JOS) && !defined(SKJEGG)
+#ifdef PORT_HAVE_FORK
     int pfd[2];
     int wstatus2;
-    pid_t pid2;
+    port_handle pid2;
 #endif
     int wstatus;
-    pid_t child;
+    port_handle child;
     int rc, body_rc;
     int i;
     struct func *f;
@@ -3509,9 +3130,11 @@ execute_tree(struct node *n, int forked_flag)
         int eargc = n->cmd.argc;
         char **eargv = expand_args(&eargc, n->cmd.argv);
 
-        /* try built-in commands: exit, cd, ... */
+        /* try built-in commands: exit, cd, ... A builtin reports its outcome
+         * in last_status (0 success), which if/while/&& read, so propagate it
+         * rather than a flat success. */
         if (try_builtin(eargv))
-            return 0;
+            return last_status;
         /*
          * A defined function shadows an external command of the same name. Run
          * its body as an ordinary list (forked_flag 0): the body is not a single
@@ -3523,12 +3146,14 @@ execute_tree(struct node *n, int forked_flag)
             char **save_p = pos_params;
             int save_n = pos_nparams;
             char *save_0 = pos_zero;
+            char **save_owned = pos_owned;
             int save_depth = loop_depth;
             int rc;
 
             pos_zero = eargv[0];
             pos_params = eargv + 1;
             pos_nparams = eargc - 1;
+            pos_owned = NULL;	/* the call owns no set-storage of its own yet */
             /* a loop in the body is its own scope; break/continue must not
              * escape into a loop the caller is running */
             loop_depth = 0;
@@ -3547,45 +3172,21 @@ execute_tree(struct node *n, int forked_flag)
             loop_ctl = LC_NONE;
             loop_ctl_count = 0;
             loop_depth = save_depth;
+            free_pos_owned();	/* drop any params a `set` in the body installed */
+            pos_owned = save_owned;
             pos_params = save_p;
             pos_nparams = save_n;
             pos_zero = save_0;
             return last_status = rc;
         }
-#ifdef JOS
-        (void)forked_flag;
-        child = jsh_launch(eargv);
-        if (child >= 0) {
-            if (bg) {
-                announce_bg(child);
-                return last_status = 0;
-            }
-            wstatus = jsh_wait_for(child);
-            update_last_status(child, wstatus);
-            return last_status;
-        }
-        return 127;
-#elif defined(SKJEGG)
-        (void)forked_flag;
-        child = jsh_launch(eargc, eargv);
+#ifdef PORT_HAVE_FORK
+        child = spawn(eargv, forked_flag);
         if (child > 0) {
             if (bg) {
                 announce_bg(child);
                 return last_status = 0;
             }
-            wstatus = jsh_wait_for(child);
-            update_last_status(child, wstatus);
-            return last_status;
-        }
-        return 127;
-#else
-        child = spawn(eargc, eargv, forked_flag);
-        if (child > 0) {
-            if (bg) {
-                announce_bg(child);
-                return last_status = 0;
-            }
-            if (waitpid(child, &wstatus, 0) < 0) {
+            if (port_waitpid(child, &wstatus) < 0) {
                 perror("waitpid()");
                 return 0;
             }
@@ -3593,6 +3194,31 @@ execute_tree(struct node *n, int forked_flag)
             return last_status;
         }
         return 127;
+#else
+        /*
+         * No fork: launch the command with its three descriptors unchanged
+         * (the shell's own), and wait. A serial platform cannot truly run a
+         * job in the background, so it ignores the trailing & and waits here.
+         */
+        (void)forked_flag;
+        {
+            int fds[3] = { -1, -1, -1 };
+
+            child = port_spawn(eargv, fds);
+            if (child <= 0)
+                return 127;
+#ifdef PORT_SERIAL
+            (void)bg;	/* no background on a serial platform */
+#else
+            if (bg) {
+                announce_bg(child);
+                return last_status = 0;
+            }
+#endif
+            port_wait(child, &wstatus);
+            update_last_status(child, wstatus);
+            return last_status;
+        }
 #endif
     }
 
@@ -3623,128 +3249,139 @@ execute_tree(struct node *n, int forked_flag)
         return last_status = 0;
 
     case N_PIPE:
-#ifdef JOS
+#ifdef PORT_HAVE_FORK
+        /* create a pipe, fork a child for each side wired to it, then wait */
+        if (port_pipe(pfd) == -1) {
+            perror("pipe()");
+            return 127;
+        }
+        child = port_fork();
+        if (child == 0) {
+            port_close(pfd[0]);
+            port_dup2(pfd[1], STDOUT_FILENO);
+            port_close(pfd[1]);
+            execute_tree(n->pipe.left, 1);
+            port_child_exit(last_status);
+        } else if (child < 0) {
+            perror("fork()");
+        }
+        pid2 = port_fork();
+        if (pid2 == 0) {
+            port_close(pfd[1]);
+            port_dup2(pfd[0], STDIN_FILENO);
+            port_close(pfd[0]);
+            execute_tree(n->pipe.right, 1);
+            port_child_exit(last_status);
+        } else if (pid2 < 0) {
+            perror("fork()");
+        }
+        port_close(pfd[0]);
+        port_close(pfd[1]);
+        port_waitpid(child, &wstatus);
+        report_status(child, wstatus);
+        port_waitpid(pid2, &wstatus2);
+        return update_last_status(pid2, wstatus2);
+#elif defined(PORT_SERIAL)
         /*
-         * No fork: flatten the right-nested pipe chain and spawn each stage
-         * with its stdin/stdout bound to the surrounding pipes, like the
-         * simple shell does. Each stage must be a simple command. The exit
-         * status is taken from the last child reaped, which for a synchronous
-         * pipeline is close enough to the last stage.
+         * No fork and no concurrency: run the stages one at a time, each
+         * stage's stdout captured to a temporary file the next stage reads as
+         * its stdin. The last stage writes to the shell's own stdout. The
+         * exit status is the last stage's.
          */
         {
             struct node *stages[16];
-            int ns, k, p[2], prev = -1, nsp = 0;
+            char cur[JSH_TMPMAX], prev[JSH_TMPMAX];
+            int ns, k, have_prev = 0, st = 0;
 
             ns = collect_pipe_stages(n, stages, 16, 0);
-
             for (k = 0; k < ns; k++) {
-                int out = -1;
+                int base[3] = { -1, -1, -1 };
+                int infd = -1, outfd = -1;
+                port_handle h;
 
+                if (have_prev) {
+                    infd = port_open_read(prev);
+                    if (infd < 0) { perror(prev); break; }
+                    base[0] = infd;
+                }
                 if (k < ns - 1) {
-                    if (pipe(p) < 0) {
-                        perror("pipe()");
+                    if (!port_tmpname(cur, sizeof cur)) {
+                        if (infd >= 0) port_close(infd);
                         break;
                     }
-                    out = p[1];
+                    outfd = port_open_write(cur, 0);
+                    if (outfd < 0) {
+                        perror(cur);
+                        if (infd >= 0) port_close(infd);
+                        break;
+                    }
+                    base[1] = outfd;
                 }
-                if (jsh_spawn_stage(stages[k], prev, out) >= 0)
-                    nsp++;
-                if (prev >= 0)
-                    close(prev);
-                if (out >= 0)
-                    close(out);
-                prev = (k < ns - 1) ? p[0] : -1;
+                h = spawn_stage(stages[k], base);
+                if (infd >= 0) port_close(infd);
+                if (outfd >= 0) port_close(outfd);
+                if (have_prev) port_remove(prev);
+                if (h > 0) {
+                    port_wait(h, &wstatus);
+                    st = port_ws_code(wstatus);
+                }
+                if (k < ns - 1) {
+                    memcpy(prev, cur, sizeof prev);
+                    have_prev = 1;
+                } else {
+                    have_prev = 0;
+                }
             }
-            if (prev >= 0)
-                close(prev);
-
-            wstatus = 0;
-            for (k = 0; k < nsp; k++)
-                wstatus = jsh_wait_one();
-            return last_status = WEXITSTATUS(wstatus);
+            if (have_prev)
+                port_remove(prev);
+            return last_status = st;
         }
-#elif defined(SKJEGG)
+#else
         /*
-         * No fork: flatten the pipe chain and bind each stage's stdin and
-         * stdout to the surrounding pipe ends through its fd plan. The shell
-         * holds every pipe fd and closes its own copy as soon as a stage is
-         * spawned, so a writer child's exit is what finally closes the write
-         * end and the reader sees EOF. Each stage must be a simple command.
+         * No fork: flatten the pipe chain and spawn one child per stage, each
+         * bound to the surrounding pipe ends. The shell holds every pipe fd and
+         * closes its own copy as soon as the stage that uses it is spawned, so a
+         * writer child's exit closes the write end and the reader sees EOF.
+         * Each stage must reduce to a simple command.
          */
         {
             struct node *stages[16];
-            int handles[16], nh = 0;
-            int ns, k, rfd = -1, pe[2];
+            port_handle handles[16];
+            int ns, k, nh = 0, rfd = -1, pe[2];
 
             ns = collect_pipe_stages(n, stages, 16, 0);
             for (k = 0; k < ns; k++) {
-                struct fdplan pl;
+                int base[3] = { -1, -1, -1 };
                 int wr = -1;
-                unsigned h;
+                port_handle h;
 
-                fdplan_init(&pl);
                 if (rfd >= 0)
-                    pl.fd[0] = rfd;
+                    base[0] = rfd;
                 if (k < ns - 1) {
-                    if (pipe(pe) != 0) {
+                    if (port_pipe(pe) != 0) {
                         perror("pipe()");
                         break;
                     }
                     wr = pe[1];
-                    pl.fd[1] = wr;
+                    base[1] = wr;
                 }
-                h = sk_spawn_stage(stages[k], &pl);
+                h = spawn_stage(stages[k], base);
                 if (rfd >= 0)
-                    close(rfd);
+                    port_close(rfd);
                 if (wr >= 0)
-                    close(wr);
+                    port_close(wr);
                 if (h > 0 && nh < 16)
-                    handles[nh++] = (int)h;
+                    handles[nh++] = h;
                 rfd = (k < ns - 1) ? pe[0] : -1;
             }
             if (rfd >= 0)
-                close(rfd);
+                port_close(rfd);
 
             wstatus = 0;
             for (k = 0; k < nh; k++)
-                wstatus = jsh_wait_for(handles[k]);
-            return last_status = WEXITSTATUS(wstatus);
+                port_wait(handles[k], &wstatus);
+            return last_status = port_ws_code(wstatus);
         }
-#else
-        // 1. create pipe
-        if (pipe(pfd) == -1) {
-            perror("pipe()");
-            return 127;
-        }
-
-        child = fork();
-        if (child == 0) {
-            close(pfd[0]);
-            dup2(pfd[1], STDOUT_FILENO);
-            close(pfd[1]);
-            execute_tree(n->pipe.left, 1);
-            _exit(last_status);
-        } else if (child < 0) {
-            perror("fork()");
-        }
-
-        pid2 = fork();
-        if (pid2 == 0) {
-            close(pfd[1]);
-            dup2(pfd[0], STDIN_FILENO);
-            close(pfd[0]);
-            execute_tree(n->pipe.right, 1);
-            _exit(last_status);
-        } else if (pid2 < 0) {
-            perror("fork()");
-        }
-
-        close(pfd[0]);
-        close(pfd[1]);
-        waitpid(child, &wstatus, 0);
-        report_status(child, wstatus);
-        waitpid(pid2, &wstatus2, 0);
-        return update_last_status(pid2, wstatus2);
 #endif
 
     case N_IF:
@@ -3759,127 +3396,114 @@ execute_tree(struct node *n, int forked_flag)
         }
 
     case N_REDIR:
-#ifdef JOS
+#ifdef PORT_HAVE_FORK
+        if (!forked_flag && is_special_builtin(n)) {
+            /* a builtin runs in the shell: save the fd, redirect, run, restore */
+            int target = n->redir.fd < 0 ?
+                redir_default_fd(n->redir.rtype) : n->redir.fd;
+            int saved = port_dup(target);
+
+            if (do_redir(n)) return 127;
+            rc = execute_tree(n->redir.cmd, 0);
+            port_dup2(saved, target);
+            port_close(saved);
+            return rc;
+        }
+        /* external command: fork, redirect in the child, and exec */
+        if (!forked_flag) {
+            child = port_fork();
+            if (child < 0)
+                die_p("fork()");
+            if (!child) {
+                if (do_redir(n)) port_child_exit(127);
+                port_child_exit(execute_tree(n->redir.cmd, 1));
+            }
+            port_waitpid(child, &wstatus);
+            return update_last_status(child, wstatus);
+        }
+        if (do_redir(n)) port_child_exit(127);
+        return execute_tree(n->redir.cmd, 1);
+#elif defined(PORT_SELF_FD_REBIND)
         /*
-         * No fork: apply the redirect to the shell's own fds around running
-         * the inner command, then restore. An external command spawned inside
-         * inherits the redirected fd; a builtin runs with it too. dup after a
-         * close lands on the just-freed target, the lowest free fd.
+         * No fork, but the shell can rebind its own fds and a spawned child
+         * inherits them. Apply the redirect to the shell around running the
+         * inner command, then restore. A builtin or function runs with it, and
+         * an external command spawned inside inherits the redirected fd.
          */
         {
             int target = n->redir.fd < 0 ?
                 redir_default_fd(n->redir.rtype) : n->redir.fd;
-            int saved = dup(target);
+            int saved = port_dup(target);
 
             (void)forked_flag;
             if (do_redir(n)) {
                 if (saved >= 0) {
-                    close(target);
-                    dup(saved);
-                    close(saved);
+                    port_dup2(saved, target);
+                    port_close(saved);
                 }
                 return last_status = 127;
             }
             rc = execute_tree(n->redir.cmd, 0);
-            close(target);
             if (saved >= 0) {
-                dup(saved);
-                close(saved);
+                port_dup2(saved, target);
+                port_close(saved);
+            } else {
+                port_close(target);
             }
             return last_status = rc;
         }
-#elif defined(SKJEGG)
+#else
         /*
-         * No fork and no fd inheritance: collect the redirect chain into an fd
-         * plan and spawn the inner command with it. A redirect may wrap only a
-         * simple command.
+         * No fork and no fd inheritance: a child's descriptors come only from
+         * the map passed to port_spawn. Collect the redirect chain into that
+         * map and spawn the inner command. A redirect wraps only a simple
+         * command. A builtin or function runs in the shell and cannot have its
+         * in-process output redirected, so run it unredirected rather than
+         * truncate the target as a side effect.
          */
         {
             struct node *inner = n;
-            struct fdplan pl;
-            int openfds[3], nopen = 0, i, eargc;
+            int fds[3] = { -1, -1, -1 };
+            int openfds[3], nopen = 0, i;
             struct node *cmd;
             char **eargv;
-            unsigned h;
+            int eargc;
+            port_handle h;
 
             (void)forked_flag;
-
-            /* Find the inner command before opening anything. */
             while (inner != NULL && inner->type == N_REDIR)
                 inner = inner->redir.cmd;
             if (inner == NULL || inner->type != N_CMD) {
                 puts("jsh: redirection only on a simple command");
                 return last_status = 127;
             }
-            /*
-             * A builtin or function runs in the shell process and cannot have
-             * its in-process output redirected (there is no dup2). Detect it on
-             * the raw command word and run it without opening the target, so a
-             * redirect on a builtin does not truncate the file as a side effect.
-             */
             if (inner->cmd.argv[0] != NULL &&
                 (lookup_builtin(inner->cmd.argv[0]) >= 0 ||
                  findfunc(inner->cmd.argv[0]) != NULL))
                 return last_status = execute_tree(inner, 0);
 
-            /* External command: open the redirects into the plan and spawn. */
-            fdplan_init(&pl);
-            cmd = sk_apply_redirs(n, &pl, openfds, &nopen);
+            cmd = apply_redirs_to_fds(n, fds, openfds, &nopen);
             if (cmd == NULL) {
                 for (i = 0; i < nopen; i++)
-                    close(openfds[i]);
+                    port_close(openfds[i]);
                 return last_status = 127;
             }
             eargc = cmd->cmd.argc;
             eargv = expand_args(&eargc, cmd->cmd.argv);
-            h = sk_spawn(eargc, eargv, &pl);
+            h = port_spawn(eargv, fds);
             for (i = 0; i < nopen; i++)
-                close(openfds[i]);
-            if (h == 0)
+                port_close(openfds[i]);
+            if (h <= 0)
                 return last_status = 127;
-            wstatus = jsh_wait_for((int)h);
-            update_last_status((int)h, wstatus);
+            port_wait(h, &wstatus);
+            update_last_status(h, wstatus);
             return last_status;
         }
-#else
-        if (!forked_flag && is_special_builtin(n)) {
-            /* save the fd, apply redirect, run builtin, restore */
-            int target = n->redir.fd < 0 ? redir_default_fd(n->redir.rtype) : n->redir.fd;
-            int saved = dup(target);
-            if (do_redir(n)) return 127;
-            rc = execute_tree(n->redir.cmd, 0);
-            dup2(saved, target);
-            close(saved);
-            return rc;
-        }
-        /* non-builtin: fork as before */
-        if (!forked_flag) {
-            child = fork();
-            if (child < 0) {
-                die_p("fork()");
-            }
-            if (!child) {
-                if (do_redir(n)) _exit(127);
-                _exit(execute_tree(n->redir.cmd, 1));
-            }
-            waitpid(child, &wstatus, 0);
-            return update_last_status(child, wstatus);
-        }
-        if (do_redir(n)) _exit(127);
-        return execute_tree(n->redir.cmd, 1);
 #endif
 
     case N_SUBSHELL:
-#if defined(JOS) || defined(SKJEGG)
-        /*
-         * No fork means no isolation: run the body in this same process. A
-         * cd or variable change inside the subshell leaks to the parent. This
-         * is the accepted degrade for a no-fork kernel.
-         */
-        (void)forked_flag;
-        return last_status = execute_tree(n->subshell.body, 0);
-#else
-        child = fork();
+#ifdef PORT_HAVE_FORK
+        child = port_fork();
         if (child < 0) {
             perror("fork()");
             return 127;
@@ -3891,26 +3515,46 @@ execute_tree(struct node *n, int forked_flag)
              * fork as usual. Passing 1 here would make the first command exec
              * in place and replace the subshell, so the rest never ran.
              */
-            _exit(execute_tree(n->subshell.body, 0));
-        waitpid(child, &wstatus, 0);
-
+            port_child_exit(execute_tree(n->subshell.body, 0));
+        port_waitpid(child, &wstatus);
         return update_last_status(child, wstatus);
+#else
+        /*
+         * No fork means no isolation: run the body in this same process. A cd
+         * or variable change inside the subshell leaks to the parent. This is
+         * the accepted degrade on a platform without fork.
+         */
+        (void)forked_flag;
+        return last_status = execute_tree(n->subshell.body, 0);
 #endif
 
-    case N_WHILE:
+    case N_WHILE: {
+        /*
+         * The condition and body re-expand their words every pass, each
+         * expansion landing in the arena above where the loop began. Reset the
+         * bump pointer to that mark each pass so a loop runs any number of
+         * times in bounded memory. The parse tree sits below the mark and is
+         * untouched; values that must outlive a pass (variables) are copied
+         * into their own storage, not left in the arena.
+         */
+        int mark = arena_off;
+
         body_rc = 0;
         loop_depth++;
         while (1) {
+            arena_off = mark;
             silent_command_count++;
             rc = execute_tree(n->while_.cond, forked_flag);
             silent_command_count--;
-            if (rc) break;
+            if (n->while_.negate ? !rc : rc) break;
             body_rc = execute_tree(n->while_.body, forked_flag);
             if (func_return) break;
             if (loop_ctl_stop()) break;
         }
+        arena_off = mark;
         loop_depth--;
         return last_status = body_rc;
+    }
 
     case N_FOR: {
         /*
@@ -3932,11 +3576,22 @@ execute_tree(struct node *n, int forked_flag)
         body_rc = 0;
         loop_depth++;
         push_local_var_frame();
-        for (i = 0; i < fn; i++) {
-            set_local_var(n->for_.var, fwords[i]);
-            body_rc = execute_tree(n->for_.body, forked_flag);
-            if (func_return) break;
-            if (loop_ctl_stop()) break;
+        {
+            /*
+             * fwords was expanded above and sits below this mark, so it stays
+             * live; resetting to the mark after each pass reclaims only the
+             * body's expansions, keeping a long loop in bounded memory. The
+             * loop variable is copied into the frame, not held in the arena.
+             */
+            int mark = arena_off;
+
+            for (i = 0; i < fn; i++) {
+                set_local_var(n->for_.var, fwords[i]);
+                body_rc = execute_tree(n->for_.body, forked_flag);
+                arena_off = mark;
+                if (func_return) break;
+                if (loop_ctl_stop()) break;
+            }
         }
         pop_local_var_frame();
         loop_depth--;
@@ -3981,4 +3636,5 @@ execute_tree(struct node *n, int forked_flag)
 
     /* we should not get here */
     abort();
+    return last_status;	/* unreachable; some compilers want a return here */
 }
