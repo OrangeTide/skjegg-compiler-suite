@@ -1,6 +1,6 @@
 // test: extern verb with link-name aliasing
 
-extern __moo_str_len as func slen(s: str) -> int;
+extern __scrt_str_len as func slen(s: str) -> int;
 
 verb main()
     var s: str = "hello";

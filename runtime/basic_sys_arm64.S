@@ -11,27 +11,27 @@
 
 	.text
 
-	.globl __moo_arena_alloc
-	.globl __moo_arena_reset
+	.globl __scrt_arena_alloc
+	.globl __scrt_arena_reset
 	.globl clock_gettime
 	.globl getrandom
 	.globl nanosleep
 
-/* void *__moo_arena_alloc(int size);  bump allocator, 8-byte aligned result. */
-__moo_arena_alloc:
+/* void *__scrt_arena_alloc(int size);  bump allocator, 8-byte aligned result. */
+__scrt_arena_alloc:
 	mov	w0, w0			/* size, zero-extended into x0 */
 	add	x0, x0, #7
 	and	x0, x0, #-8		/* round the request up to 8 bytes */
-	ldr	x1, =__moo_arena_ptr
+	ldr	x1, =__scrt_arena_ptr
 	ldr	x2, [x1]		/* old pointer (return value) */
 	add	x3, x2, x0
 	str	x3, [x1]
 	mov	x0, x2
 	ret
 
-/* void __moo_arena_reset(void); */
-__moo_arena_reset:
-	ldr	x1, =__moo_arena_ptr
+/* void __scrt_arena_reset(void); */
+__scrt_arena_reset:
+	ldr	x1, =__scrt_arena_ptr
 	ldr	x2, =__moo_arena
 	str	x2, [x1]
 	ret
@@ -56,7 +56,7 @@ nanosleep:
 
 	.data
 	.balign	8
-__moo_arena_ptr:
+__scrt_arena_ptr:
 	.quad	__moo_arena
 
 	.bss

@@ -678,7 +678,7 @@ __basic_ipow(long long base, long long exp)
    immutable; an operation that changes content allocates a fresh object in the
    shared runtime arena (the bump allocator in start.S). */
 
-extern void *__moo_arena_alloc(int size);
+extern void *__scrt_arena_alloc(int size);
 
 /* The reclaiming heap (defined below); strings, vectors, and maps allocate from
    it so a collection the compiler proves dead at a routine's exit can be freed. */
@@ -748,7 +748,7 @@ __basic_bzero(void *p, int n)
 
 /* ---- heap: a coalescing free-list allocator over the bump arena ----
 
-   NEW and FREE lower to these. __moo_arena_alloc never frees, so the heap carves
+   NEW and FREE lower to these. __scrt_arena_alloc never frees, so the heap carves
    large pages from it and recycles freed records. Each block carries an 8-byte
    header and an 8-byte footer (boundary tags) holding its total byte size and a
    free flag; on free, adjacent free blocks in the same page coalesce, and a
@@ -828,7 +828,7 @@ bheap_add_page(int need)
     if (psize < BHEAP_PAGE)
         psize = BHEAP_PAGE;
     psize = (psize + 7) & ~7;
-    mem = __moo_arena_alloc(psize);
+    mem = __scrt_arena_alloc(psize);
     if (!mem)
         return 0;
     lsen = (struct bheap_blk *)mem;                 /* left sentinel */

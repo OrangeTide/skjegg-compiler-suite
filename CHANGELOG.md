@@ -6,6 +6,27 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.79.0
+
+The shared low-level runtime gets a neutral name. BASIC and MooScript both
+linked against moo-named runtime symbols, which read oddly for a BASIC program.
+Those symbols are now the skj common runtime, `scrt`: a neutral bottom layer the
+languages call identically, with each language's own runtime layered on top.
+Behavior is unchanged; the front ends emit the new names in lockstep with the
+runtime.
+
+#### Changed
+- The shared bump arena is renamed from `__moo_arena_*` to `__scrt_arena_*`
+  across the six native crts, the BASIC x86-64 and arm64 runtime stubs, the WASM
+  arena, and the JIT host-symbol binding. BASIC and MooScript emit the new name.
+- The shared string, list, and rope runtime (`runtime/str.c`, `list.c`,
+  `rope.c`) is neutralized to `scrt`: the `__scrt_str_*`, `__scrt_list_*`, and
+  `__scrt_tostr` families, and the `scrt_str`, `scrt_list`, and `scrt_rope`
+  structs. MooScript emits the neutral names; the MooScript object and world
+  layer and the compiler internals keep their `__moo_` names.
+- `doc/internals/runtime-layering.md` documents the scrt layer and the
+  per-language runtime that sits above it.
+
 ### 0.78.0
 
 skjegg gains a second WebAssembly runtime: `cwasm`, a compact interpreter for

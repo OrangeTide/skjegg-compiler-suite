@@ -1,6 +1,6 @@
 /* The moo/basic bump arena for the WASM target.
 
-   The native targets define __moo_arena_alloc and __moo_arena_reset in their crt
+   The native targets define __scrt_arena_alloc and __scrt_arena_reset in their crt
    (start.S) over a fixed static buffer.  WASM has no crt arena, so provide the
    same bump allocator here over __libc_sbrk, which skj-ld-wasm synthesizes.
    Allocations are 8-aligned and never individually freed; reset drops the whole
@@ -19,7 +19,7 @@ static char *arena_ptr;
 static char *arena_end;
 
 void *
-__moo_arena_alloc(int size)
+__scrt_arena_alloc(int size)
 {
     char *r;
 
@@ -41,7 +41,7 @@ __moo_arena_alloc(int size)
 }
 
 void
-__moo_arena_reset(void)
+__scrt_arena_reset(void)
 {
     arena_ptr = arena_base;
 }

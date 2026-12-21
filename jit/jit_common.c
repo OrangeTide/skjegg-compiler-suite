@@ -15,7 +15,7 @@
 #include <unistd.h>
 
 /* The JIT that kp_jit() last set up.  One module runs per process, so the
-   __moo_arena_alloc binding serves this one. */
+   __scrt_arena_alloc binding serves this one. */
 static struct kp_jit *kp_active;
 
 int
@@ -394,12 +394,12 @@ kp_jit(struct kp_jit *j, struct ir_program *prog,
     return 0;
 }
 
-/* The runtime arena a guest reaches through __moo_arena_alloc.  A driver that
-   runs a guest with an arena-backed runtime binds the name "__moo_arena_alloc"
+/* The runtime arena a guest reaches through __scrt_arena_alloc.  A driver that
+   runs a guest with an arena-backed runtime binds the name "__scrt_arena_alloc"
    to the function below; it serves the active JIT (kp_active).  A C-only guest
    never calls it, so the arena stays unmapped. */
 void *
-__moo_arena_alloc(int size)
+__scrt_arena_alloc(int size)
 {
     if (!kp_active)
         return NULL;

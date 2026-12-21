@@ -67,16 +67,16 @@ __lshrdi3:
 	tail	skj_jit_lshrdi3
 	.size	__lshrdi3,.-__lshrdi3
 
-/* void *__moo_arena_alloc(int size);
+/* void *__scrt_arena_alloc(int size);
  *   Bump allocator.  Returns an 8-byte-aligned pointer in a0 (base and size both
  *   round up to 8), so a heap object with a double/i64 field is aligned for the
  *   hardware fld/fsd the rv32 backend emits. */
-	.globl __moo_arena_alloc
-	.type	__moo_arena_alloc,@function
-__moo_arena_alloc:
+	.globl __scrt_arena_alloc
+	.type	__scrt_arena_alloc,@function
+__scrt_arena_alloc:
 	addi	a0, a0, 7
 	andi	a0, a0, -8		/* round size up to 8 */
-	la	t0, __moo_arena_ptr
+	la	t0, __scrt_arena_ptr
 	lw	t1, 0(t0)		/* t1 = current pointer */
 	addi	t1, t1, 7
 	andi	t1, t1, -8		/* 8-align the base (return value) */
@@ -84,17 +84,17 @@ __moo_arena_alloc:
 	sw	t2, 0(t0)
 	mv	a0, t1
 	ret
-	.size	__moo_arena_alloc,.-__moo_arena_alloc
+	.size	__scrt_arena_alloc,.-__scrt_arena_alloc
 
-/* void __moo_arena_reset(void); */
-	.globl __moo_arena_reset
-	.type	__moo_arena_reset,@function
-__moo_arena_reset:
-	la	t0, __moo_arena_ptr
+/* void __scrt_arena_reset(void); */
+	.globl __scrt_arena_reset
+	.type	__scrt_arena_reset,@function
+__scrt_arena_reset:
+	la	t0, __scrt_arena_ptr
 	la	t1, __moo_arena
 	sw	t1, 0(t0)
 	ret
-	.size	__moo_arena_reset,.-__moo_arena_reset
+	.size	__scrt_arena_reset,.-__scrt_arena_reset
 
 /* __cont_capture()
  *   Called by IR_CAPTURE inline code after pushing s1-s11.
@@ -209,7 +209,7 @@ __cont_mark_sp:
 	.globl	__cont_arena_ptr
 __cont_arena_ptr:
 	.word	__cont_arena
-__moo_arena_ptr:
+__scrt_arena_ptr:
 	.word	__moo_arena
 
 	.bss

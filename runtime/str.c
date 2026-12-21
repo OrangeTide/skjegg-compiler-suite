@@ -1,35 +1,35 @@
-/* str.c : flat string operations for MooScript (m68k target) */
+/* str.c : scrt neutral string runtime (__scrt_str_* and the __scrt_tostr family). */
 
-struct moo_str {
+struct scrt_str {
     int len;
     const char *data;
 };
 
-extern void *__moo_arena_alloc(int size);
+extern void *__scrt_arena_alloc(int size);
 
-struct moo_str *
-__moo_str_concat(struct moo_str *a, struct moo_str *b)
+struct scrt_str *
+__scrt_str_concat(struct scrt_str *a, struct scrt_str *b)
 {
-    struct moo_str *r;
+    struct scrt_str *r;
     char *buf;
     int len;
 
     if (!a) return b;
     if (!b) return a;
     len = a->len + b->len;
-    buf = __moo_arena_alloc(len);
+    buf = __scrt_arena_alloc(len);
     for (int i = 0; i < a->len; i++)
         buf[i] = a->data[i];
     for (int i = 0; i < b->len; i++)
         buf[a->len + i] = b->data[i];
-    r = __moo_arena_alloc(8);
+    r = __scrt_arena_alloc(8);
     r->len = len;
     r->data = buf;
     return r;
 }
 
 int
-__moo_str_eq(struct moo_str *a, struct moo_str *b)
+__scrt_str_eq(struct scrt_str *a, struct scrt_str *b)
 {
     if (a == b)
         return 1;
@@ -45,7 +45,7 @@ __moo_str_eq(struct moo_str *a, struct moo_str *b)
 }
 
 int
-__moo_str_len(struct moo_str *s)
+__scrt_str_len(struct scrt_str *s)
 {
     if (!s)
         return 0;
@@ -53,7 +53,7 @@ __moo_str_len(struct moo_str *s)
 }
 
 int
-__moo_toint(struct moo_str *s)
+__scrt_toint(struct scrt_str *s)
 {
     int val = 0, neg = 0, i = 0;
 
@@ -75,7 +75,7 @@ __moo_toint(struct moo_str *s)
 }
 
 int
-__moo_str_index(struct moo_str *haystack, struct moo_str *needle)
+__scrt_str_index(struct scrt_str *haystack, struct scrt_str *needle)
 {
     if (!haystack || !needle)
         return 0;
@@ -97,10 +97,10 @@ __moo_str_index(struct moo_str *haystack, struct moo_str *needle)
     return 0;
 }
 
-struct moo_str *
-__moo_str_substr(struct moo_str *s, int start, int end)
+struct scrt_str *
+__scrt_str_substr(struct scrt_str *s, int start, int end)
 {
-    struct moo_str *r;
+    struct scrt_str *r;
     int rlen;
 
     if (!s)
@@ -112,30 +112,30 @@ __moo_str_substr(struct moo_str *s, int start, int end)
     if (start > end)
         return 0;
     rlen = end - start + 1;
-    r = __moo_arena_alloc(8);
+    r = __scrt_arena_alloc(8);
     r->len = rlen;
     r->data = s->data + start - 1;
     return r;
 }
 
-struct moo_str *
-__moo_str_strsub(struct moo_str *s, struct moo_str *old,
-                 struct moo_str *new)
+struct scrt_str *
+__scrt_str_strsub(struct scrt_str *s, struct scrt_str *old,
+                 struct scrt_str *new)
 {
     int pos, rlen;
     char *buf;
-    struct moo_str *r;
+    struct scrt_str *r;
 
     if (!s)
         return 0;
     if (!old || old->len == 0)
         return s;
-    pos = __moo_str_index(s, old);
+    pos = __scrt_str_index(s, old);
     if (pos == 0)
         return s;
     pos--;
     rlen = s->len - old->len + (new ? new->len : 0);
-    buf = __moo_arena_alloc(rlen);
+    buf = __scrt_arena_alloc(rlen);
     for (int i = 0; i < pos; i++)
         buf[i] = s->data[i];
     if (new) {
@@ -144,17 +144,17 @@ __moo_str_strsub(struct moo_str *s, struct moo_str *old,
     }
     for (int i = pos + old->len; i < s->len; i++)
         buf[i - old->len + (new ? new->len : 0)] = s->data[i];
-    r = __moo_arena_alloc(8);
+    r = __scrt_arena_alloc(8);
     r->len = rlen;
     r->data = buf;
     return r;
 }
 
-struct moo_str *
-__moo_tostr(int val)
+struct scrt_str *
+__scrt_tostr(int val)
 {
-    char *buf = __moo_arena_alloc(12);
-    struct moo_str *r = __moo_arena_alloc(8);
+    char *buf = __scrt_arena_alloc(12);
+    struct scrt_str *r = __scrt_arena_alloc(8);
     int neg = 0;
     int pos = 12;
 
@@ -178,8 +178,8 @@ __moo_tostr(int val)
     return r;
 }
 
-struct moo_str *
-__moo_tostr_err(int val)
+struct scrt_str *
+__scrt_tostr_err(int val)
 {
     static const struct {
         int code;
@@ -201,20 +201,20 @@ __moo_tostr_err(int val)
 
     for (int i = 0; i < (int)(sizeof(errors) / sizeof(errors[0])); i++) {
         if (errors[i].code == val) {
-            struct moo_str *r = __moo_arena_alloc(8);
+            struct scrt_str *r = __scrt_arena_alloc(8);
             r->len = errors[i].len;
             r->data = errors[i].name;
             return r;
         }
     }
-    return __moo_tostr(val);
+    return __scrt_tostr(val);
 }
 
-struct moo_str *
-__moo_tostr_float(double *dp)
+struct scrt_str *
+__scrt_tostr_float(double *dp)
 {
-    char *buf = __moo_arena_alloc(32);
-    struct moo_str *r = __moo_arena_alloc(8);
+    char *buf = __scrt_arena_alloc(32);
+    struct scrt_str *r = __scrt_arena_alloc(8);
     double v = *dp;
     int pos = 0;
     int i;
@@ -314,7 +314,7 @@ __moo_tostr_float(double *dp)
 }
 
 void
-__moo_tofloat(struct moo_str *s, double *out)
+__scrt_tofloat(struct scrt_str *s, double *out)
 {
     double val = 0.0;
     double frac = 0.0;

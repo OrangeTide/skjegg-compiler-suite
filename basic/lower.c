@@ -1367,7 +1367,7 @@ emit_call_ret32(const char *name, int *args, int nargs)
 }
 
 /* A call whose result is a pointer (a STRING/HANDLE handle, or a heap pointer
-   from __moo_arena_alloc): IR_CALL64 under LP64 so the full 64-bit return
+   from __scrt_arena_alloc): IR_CALL64 under LP64 so the full 64-bit return
    register is read, IR_CALL under ILP32. The result is marked a pointer. */
 static int
 emit_call_retptr(const char *name, int *args, int nargs)
@@ -4633,7 +4633,7 @@ lower_stmt(struct node *n)
                 vi = var_find(n->name);
                 if (rec_tbl[ri].size > 0) {
                     int sz = lower_const32(rec_tbl[ri].size);
-                    int h = emit_call_retptr("__moo_arena_alloc", &sz, 1);
+                    int h = emit_call_retptr("__scrt_arena_alloc", &sz, 1);
                     var_store_ptr(&vars[vi], h);
                 }
             } else {
