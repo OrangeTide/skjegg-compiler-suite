@@ -25,7 +25,15 @@
  *
  */
 
+/* u32 must be a 32-bit limb.  On every target but the 16-bit TMS9995 an int is
+   32 bits; there it is 16, so the 32-bit limb is an unsigned long instead. */
+#if defined(__skj_tms9995__)
+typedef unsigned long u32;
+typedef long s32;
+#else
 typedef unsigned int u32;
+typedef int s32;
+#endif
 typedef unsigned long long u64;
 typedef long long s64;
 
@@ -177,7 +185,7 @@ s64
 __ashrdi3(s64 a, int b)
 {
     u32 lo = (u32)a;
-    int hi = (int)(u32)((u64)a >> 32);
+    s32 hi = (s32)(u32)((u64)a >> 32);
 
     b &= 63;
     if (b == 0)

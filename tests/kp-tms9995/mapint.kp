@@ -1,0 +1,21 @@
+program mapint;
+{ Integer-keyed map on the TMS9995: keys cross as int64, values are 32-bit
+  integers (several past 16 bits).  Covers insert, read, membership, Delete,
+  Length, and update in place. }
+var m: map[integer] of integer; 
+begin
+  m[0] := 100000;
+  m[1] := 200000;
+  m[42] := 333333;
+  m[-7] := 44;
+  WriteLn(Length(m));
+  WriteLn(m[0]);
+  WriteLn(m[42]);
+  WriteLn(m[-7]);
+  if 42 in m then WriteLn(1) else WriteLn(0);
+  if 99 in m then WriteLn(1) else WriteLn(0);
+  Delete(m, 1);
+  WriteLn(Length(m));
+  m[0] := m[0] + 5;
+  WriteLn(m[0]);
+end.

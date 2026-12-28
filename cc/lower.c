@@ -29,6 +29,37 @@ emit(int op)
     return ir_emit(cur_fn, op);
 }
 
+/* The real bit width a wide (*64-family) value carries, for ir_insn.wide_bits.
+   Returns 0 on every target whose wide family is already 64-bit (the field is
+   unused there, so the IR and output stay byte-for-byte unchanged); only on the
+   TMS9995 does it return 64 for a `long long` and 32 for a `long`.  The sites
+   that emit a wide op stamp this on the instruction from the governing C type;
+   the TMS9995 backend then also propagates it across a value's def and uses, so
+   an untagged op that merely moves or loads a 64-bit temp still comes out right
+   as long as one op on that temp was tagged. */
+static int
+cc_i64_bits(struct cc_type *t)
+{
+    if (CC_WIDE_NATURAL_BITS >= 64)
+        return 0;
+    return (t && cc_type_size(t) >= 8) ? 64 : 32;
+}
+
+/* Name of the wide divide/modulo runtime helper cc emits as an IR_CALL64.  The
+   width `w` (0, 32 or 64 from cc_i64_bits) picks the libgcc-style size letter:
+   the usual 64-bit `di3` family on every target, and the 32-bit `si3` family
+   for a TMS9995 `long` (whose wide family is only 32 bits).  Keeping the two
+   apart lets the backend serve each with the right calling width. */
+static const char *
+i64_divmod_helper(int is_mod, int is_uns, int w)
+{
+    if (w == 32)
+        return is_mod ? (is_uns ? "__umodsi3" : "__modsi3")
+                      : (is_uns ? "__udivsi3" : "__divsi3");
+    return is_mod ? (is_uns ? "__umoddi3" : "__moddi3")
+                  : (is_uns ? "__udivdi3" : "__divdi3");
+}
+
 static int
 new_temp(void)
 {
@@ -56,6 +87,20 @@ lower_const64(long long v)
     struct ir_insn *ins = emit(IR_LIC64);
     ins->dst = new_temp();
     ins->imm = v;
+    return ins->dst;
+}
+
+/* A wide constant whose C type is known, so its wide width is tagged for a
+   target whose wide family spans two widths (the TMS9995).  Use this where the
+   constant is not already an operand of another tagged wide op that would mark
+   it by propagation (a bare long long literal, a switch case value). */
+static int
+lower_const64_t(long long v, struct cc_type *t)
+{
+    struct ir_insn *ins = emit(IR_LIC64);
+    ins->dst = new_temp();
+    ins->imm = v;
+    ins->wide_bits = cc_i64_bits(t);
     return ins->dst;
 }
 
@@ -316,14 +361,20 @@ type_to_ir(struct cc_type *t)
     case TY_LONG_LONG: return IR_I64;
     case TY_LONG:      return CC_LONG_SIZE == 8 ? IR_I64 : IR_I32;
     case TY_PTR:
-    case TY_FUNC:      return CC_PTR_SIZE == 8 ? IR_I64 : IR_I32;
+    case TY_FUNC:
+        /* A global's storage width must match the C type exactly, so the
+           pointer maps by its byte size (two bytes on the 16-bit TMS9995, four
+           on a 32-bit target, eight under LP64), not to a fixed IR_I32. */
+        return CC_PTR_SIZE == 8 ? IR_I64 : CC_PTR_SIZE == 2 ? IR_I16 : IR_I32;
     case TY_FLOAT16:   return IR_F64;   /* _Float16 computes as double */
     case TY_FLOAT:     return IR_F32;   /* native single precision */
     case TY_DOUBLE:    return IR_F64;
     case TY_LDOUBLE:
         hit_ldouble(0);
         return IR_I64;              /* unreachable: hit_ldouble does not return */
-    default:           return IR_I32;
+    default:
+        /* int and enum: two bytes on the TMS9995, four elsewhere. */
+        return CC_INT_SIZE == 2 ? IR_I16 : IR_I32;
     }
 }
 
@@ -458,8 +509,11 @@ is_i64_type(struct cc_type *t)
         return 0;
     if (t->kind == TY_LONG_LONG)
         return 1;
-    /* under LP64, `long` is a 64-bit type too (same IR_I64 machinery) */
-    if (CC_LONG_SIZE == 8 && t->kind == TY_LONG)
+    /* `long` rides the wide (*64) opcode family whenever it is wider than an
+       int: 64-bit under LP64, and 32-bit on the 16-bit TMS9995 (where the wide
+       family is a two-word register pair, not a 64-bit value). The ILP32 flat
+       targets keep long == int == one base-op word. */
+    if (CC_LONG_SIZE > CC_INT_SIZE && t->kind == TY_LONG)
         return 1;
     /* under LP64 a pointer / function designator is an 8-byte value, so it
        rides the i64 storage, comparison, and int<->pointer cast paths;
@@ -476,10 +530,30 @@ is_bool_type(struct cc_type *t)
 }
 
 static int
-widen_to_i64(int val, struct cc_type *src_type)
+widen_to_i64(int val, struct cc_type *src_type, struct cc_type *dst_type)
 {
-    if (src_type && is_i64_type(src_type))
+    struct ir_insn *ins;
+
+    if (src_type && is_i64_type(src_type)) {
+        /* Source is already wide.  On a target whose wide family spans two real
+           widths (the TMS9995: a 32-bit `long` and a 64-bit `long long`), a
+           change in width still needs a conversion; cc_i64_bits is 0 on every
+           other target, so both sides read 0 and this is a no-op there. */
+        int ws = cc_i64_bits(src_type), wd = cc_i64_bits(dst_type);
+        if (ws == 32 && wd == 64) {
+            ins = emit(src_type->is_unsigned ? IR_ZEXTW64 : IR_SEXTW64);
+            ins->dst = new_temp();
+            ins->a = val;
+            return ins->dst;
+        }
+        if (ws == 64 && wd == 32) {
+            ins = emit(IR_TRUNCW64);
+            ins->dst = new_temp();
+            ins->a = val;
+            return ins->dst;
+        }
         return val;
+    }
     /* An array or function value decays to its address in a value context, so
        under LP64 it is already i64-wide (the address came from an IR_LEA64);
        re-extending it through SEXT64 keeps only the low 32 bits and corrupts a
@@ -487,10 +561,10 @@ widen_to_i64(int val, struct cc_type *src_type)
     if (src_type && (src_type->kind == TY_ARRAY || src_type->kind == TY_FUNC) &&
         CC_PTR_SIZE == 8)
         return val;
-    int op = (src_type && src_type->is_unsigned) ? IR_ZEXT64 : IR_SEXT64;
-    struct ir_insn *ins = emit(op);
+    ins = emit((src_type && src_type->is_unsigned) ? IR_ZEXT64 : IR_SEXT64);
     ins->dst = new_temp();
     ins->a = val;
+    ins->wide_bits = cc_i64_bits(dst_type);
     return ins->dst;
 }
 
@@ -498,9 +572,9 @@ widen_to_i64(int val, struct cc_type *src_type)
    result type is i64/pointer).  The array/function decay guard now lives in
    widen_to_i64, so this is a thin alias kept for call-site clarity. */
 static int
-widen_branch_to_i64(int val, struct cc_type *bt)
+widen_branch_to_i64(int val, struct cc_type *bt, struct cc_type *dst_type)
 {
-    return widen_to_i64(val, bt);
+    return widen_to_i64(val, bt, dst_type);
 }
 
 /****************************************************************
@@ -546,6 +620,7 @@ emit_load(int addr_temp, struct cc_type *t)
         ins = emit(IR_LD64);
         ins->dst = new_temp();
         ins->a = addr_temp;
+        ins->wide_bits = cc_i64_bits(t);
         return ins->dst;
     }
     int sz = cc_type_size(t);
@@ -590,6 +665,7 @@ emit_store(int addr_temp, int val_temp, struct cc_type *t)
         ins = emit(IR_ST64);
         ins->a = addr_temp;
         ins->b = val_temp;
+        ins->wide_bits = cc_i64_bits(t);
         return;
     }
     int sz = cc_type_size(t);
@@ -621,6 +697,7 @@ to_float(int val, struct cc_type *from, struct cc_type *to)
             ins = emit(IR_TRUNC64);
             ins->dst = new_temp();
             ins->a = val;
+            ins->wide_bits = cc_i64_bits(from);
             val = ins->dst;
         }
         ins = emit(IR_ITOF);
@@ -1072,7 +1149,8 @@ eb_classify(struct cc_type *t, int base, int *cls)
 }
 #endif /* CC_STRUCT_ABI */
 
-#if !defined(CC_ARM64) && !defined(CC_RISCV) && !defined(CC_WASM)
+#if !defined(CC_ARM64) && !defined(CC_RISCV) && !defined(CC_RISCV64) && \
+    !defined(CC_ARM32) && !defined(CC_WASM)
 /* SysV eightbyte classification of a struct/union type.  Returns the number
    of eightbytes passed in registers (1 or 2) and fills cls[] with each one's
    class (0 INTEGER, 1 SSE); returns -1 for the MEMORY class (larger than 16
@@ -1171,29 +1249,30 @@ aapcs_agg(struct cc_type *t, int *cls)
 }
 #endif
 
-#ifdef CC_RISCV
-/* RISC-V ilp32 aggregate classification (the soft-float ABI skjegg's RV
-   backend targets).  A struct/union whose size is at most 8 bytes (2 XLEN) is
-   passed in 1-2 integer registers, one 4-byte word each; a larger one is
-   passed by reference (a pointer to a caller copy).  Returns the word count
-   (1-2), -1 for the by-reference class, or 0 if `t` is not a struct/union.
-   Every slot is integer: float content does not change placement under ilp32
-   (there is no HFA / FP-register rule), so cls[] is all zero. */
+#if defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32)
+/* RISC-V aggregate classification (the soft-float ABI skjegg's RV backend
+   targets, ilp32 and lp64 alike).  A struct/union whose size is at most two
+   XLEN registers is passed in 1-2 integer registers, one XLEN-wide word each
+   (4 bytes on rv32, 8 on rv64); a larger one is passed by reference (a pointer
+   to a caller copy).  Returns the word count (1-2), -1 for the by-reference
+   class, or 0 if `t` is not a struct/union.  Every slot is integer: float
+   content does not change placement (there is no HFA / FP-register rule under
+   skjegg's integer-register float convention), so cls[] is all zero. */
 static int
 rv_agg(struct cc_type *t, int *cls)
 {
-    int sz, j;
+    int sz, j, slot = CC_PTR_SIZE;      /* one XLEN register */
     cls[0] = cls[1] = cls[2] = cls[3] = -1;
     if (!t || (t->kind != TY_STRUCT && t->kind != TY_UNION))
         return 0;
     sz = cc_type_size(t);
     if (sz < 1)
         return 0;
-    if (sz > 8)
+    if (sz > 2 * slot)
         return -1;                      /* by reference */
-    for (j = 0; j < (sz + 3) / 4; j++)
+    for (j = 0; j < (sz + slot - 1) / slot; j++)
         cls[j] = 0;
-    return (sz + 3) / 4;
+    return (sz + slot - 1) / slot;
 }
 #endif
 
@@ -1205,7 +1284,7 @@ abi_agg(struct cc_type *t, int *cls)
 {
 #ifdef CC_ARM64
     return aapcs_agg(t, cls);
-#elif defined(CC_RISCV)
+#elif defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32)
     return rv_agg(t, cls);
 #elif defined(CC_WASM)
     /* WASM has no argument registers: every struct is the MEMORY class, passed
@@ -1222,7 +1301,7 @@ abi_agg(struct cc_type *t, int *cls)
 
 /* A register-struct slot is a 4-byte word on RISC-V ilp32, an 8-byte eightbyte
    on the LP64 targets. */
-#if defined(CC_RISCV) || defined(CC_WASM)
+#if defined(CC_RISCV) || defined(CC_ARM32) || defined(CC_WASM)
 #define ABI_SLOT_BYTES 4
 #else
 #define ABI_SLOT_BYTES 8
@@ -1545,6 +1624,7 @@ emit_aggregate_copy(int dst, int src, int size)
 {
     struct ir_insn *ins;
     int off = 0;
+#if CC_INT_SIZE >= 4
     while (size - off >= 4) {
         int sa = off ? emit_addr_add(src, emit_addr_const(off)) : src;
         ins = emit(IR_LW); ins->dst = new_temp(); ins->a = sa;
@@ -1553,7 +1633,10 @@ emit_aggregate_copy(int dst, int src, int size)
         ins = emit(IR_SW); ins->a = da; ins->b = v;
         off += 4;
     }
-    if (size - off >= 2) {
+#endif
+    /* a loop, not an `if`: on a 16-bit target (no 4-byte chunk above) a larger
+       aggregate is copied two bytes at a time */
+    while (size - off >= 2) {
         int sa = off ? emit_addr_add(src, emit_addr_const(off)) : src;
         ins = emit(IR_LH); ins->dst = new_temp(); ins->a = sa;
         int v = ins->dst;
@@ -1595,6 +1678,7 @@ widen_to_addr(int val, struct cc_type *src)
         ins = emit(IR_TRUNC64);
         ins->dst = new_temp();
         ins->a = val;
+        ins->wide_bits = cc_i64_bits(src);
         return ins->dst;
     }
     if (val_is_wide(src))
@@ -1633,23 +1717,31 @@ lower_addr(struct cc_node *n)
             if (lc->static_name)
                 return emit_addr_sym(lc->static_name);
             int a = emit_addr_slot(lc->slot);
-#ifdef CC_M68K
+#if defined(CC_M68K) || defined(CC_TMS9995)
             /* Big-endian: a sub-word scalar local lives in a word-rounded slot
                accessed with a full-word load/store, so its value byte(s) sit
                at the low-order end of the word, i.e. the high addresses.  Its
                address is therefore offset from the slot base by (word - size);
                a byte/half access through that pointer then reaches the same
-               byte the word access uses.  Arrays and aggregates keep the slot
-               base (their bytes run from it), and a static local is an exactly
-               sized global, so neither is offset.  Little-endian targets keep
-               the value at the slot base and need no adjustment. */
+               byte the word access uses, and a byte/half argument pushed as a
+               full word by the caller lands where the callee reads it.  Arrays
+               and aggregates keep the slot base (their bytes run from it), and a
+               static local is an exactly sized global, so neither is offset.
+               Little-endian targets keep the value at the slot base and need no
+               adjustment.  The word is 4 bytes on the 32-bit m68k, 2 on the
+               16-bit TMS9995. */
+#ifdef CC_TMS9995
+            const int be_word = 2;
+#else
+            const int be_word = 4;
+#endif
             {
                 struct cc_type *t = lc->type;
                 if (t && t->kind != TY_ARRAY && t->kind != TY_STRUCT &&
                     t->kind != TY_UNION && !is_float_type(t)) {
                     int sz = cc_type_size(t);
-                    if (sz > 0 && sz < 4)
-                        a = emit_addr_add(a, emit_addr_const(4 - sz));
+                    if (sz > 0 && sz < be_word)
+                        a = emit_addr_add(a, emit_addr_const(be_word - sz));
                 }
             }
 #endif
@@ -2244,12 +2336,12 @@ narrow_to(int val, struct cc_type *to)
     if (!to || is_float_type(to) || is_i64_type(to))
         return val;
     w = cc_type_size(to) * 8;
-    if (w <= 0 || w >= 32)
+    if (w <= 0 || w >= CC_INT_BITS)
         return val;
     if (to->is_unsigned)
         return emit_and_const(val, (int)(((unsigned)1 << w) - 1u));
-    val = emit_shift(IR_SHL, val, 32 - w);
-    return emit_shift(IR_SHRS, val, 32 - w);
+    val = emit_shift(IR_SHL, val, CC_INT_BITS - w);
+    return emit_shift(IR_SHRS, val, CC_INT_BITS - w);
 }
 
 /* Convert an integer `val` of type `from` for storage through a non-float,
@@ -2265,6 +2357,7 @@ narrow_store_int(int val, struct cc_type *from, struct cc_type *to)
         struct ir_insn *ins = emit(IR_TRUNC64);
         ins->dst = new_temp();
         ins->a = val;
+        ins->wide_bits = cc_i64_bits(from);
         val = ins->dst;
     }
     return narrow_to(val, to);
@@ -2305,6 +2398,7 @@ to_bool(int val, struct cc_type *from)
         ins->dst = new_temp();
         ins->a = val;
         ins->b = z;
+        ins->wide_bits = cc_i64_bits(from);
         return ins->dst;
     }
     int z = lower_const(0);
@@ -2396,7 +2490,7 @@ lower_expr(struct cc_node *n)
         return lower_expr(generic_select(n));
     case ND_INTLIT:
         if (n->type && is_i64_type(n->type))
-            return lower_const64(n->ival);
+            return lower_const64_t(n->ival, n->type);
         return lower_const(n->ival);
 
     case ND_FLOATLIT: {
@@ -2475,6 +2569,7 @@ lower_expr(struct cc_node *n)
                 ins = emit(IR_LDL64);
                 ins->dst = new_temp();
                 ins->slot = lc->slot;
+                ins->wide_bits = cc_i64_bits(t);
                 return ins->dst;
             }
             if (t) {
@@ -2582,6 +2677,7 @@ lower_expr(struct cc_node *n)
                 ins = emit(IR_NEG64);
                 ins->dst = new_temp();
                 ins->a = val;
+                ins->wide_bits = cc_i64_bits(ot);
                 return ins->dst;
             }
             ins = emit(IR_NEG);
@@ -2595,6 +2691,7 @@ lower_expr(struct cc_node *n)
                 ins->dst = new_temp();
                 ins->a = val;
                 ins->b = mask;
+                ins->wide_bits = cc_i64_bits(ot);
                 return ins->dst;
             }
             ins = emit(IR_NOT);
@@ -2608,6 +2705,7 @@ lower_expr(struct cc_node *n)
                 ins->dst = new_temp();
                 ins->a = val;
                 ins->b = zero;
+                ins->wide_bits = cc_i64_bits(ot);
                 return ins->dst;
             } else {
                 int zero = lower_const(0);
@@ -2781,25 +2879,20 @@ lower_expr(struct cc_node *n)
         int use_i64 = is_i64_type(lt) || is_i64_type(rt);
         int is_shift = (n->op == TOK_SHL || n->op == TOK_SHR);
         if (use_i64) {
-            if (!is_i64_type(lt)) {
-                ins = emit(lt && lt->is_unsigned ? IR_ZEXT64 : IR_SEXT64);
-                ins->dst = new_temp();
-                ins->a = lhs;
-                lhs = ins->dst;
-            }
-            if (!is_shift && !is_i64_type(rt)) {
-                ins = emit(rt && rt->is_unsigned ? IR_ZEXT64 : IR_SEXT64);
-                ins->dst = new_temp();
-                ins->a = rhs;
-                rhs = ins->dst;
-            }
             /* signedness of the operation: a shift follows the promoted left
                operand only (the right is just the count); every other operator
                follows the common type of the usual arithmetic conversions, so
                "either operand unsigned" is not enough once the ranks differ. */
-            int is_uns = is_shift
-                         ? cc_type_promote(lt)->is_unsigned
-                         : cc_type_usual_arith(lt, rt)->is_unsigned;
+            struct cc_type *optype = is_shift ? cc_type_promote(lt)
+                                              : cc_type_usual_arith(lt, rt);
+            int is_uns = optype->is_unsigned;
+            int w = cc_i64_bits(optype);        /* wide width of the operation */
+            /* Normalize each wide operand to the operation width (narrow int ->
+               wide, and long -> long long where the TMS9995 needs it).  The
+               shift count is a plain int and stays as it is. */
+            lhs = widen_to_i64(lhs, lt, optype);
+            if (!is_shift)
+                rhs = widen_to_i64(rhs, rt, optype);
             int ir_op;
             switch (n->op) {
             case TOK_PLUS:    ir_op = IR_ADD64; break;
@@ -2814,23 +2907,25 @@ lower_expr(struct cc_node *n)
             case TOK_PERCENT: ir_op = is_uns ? IR_MODU64 : IR_MODS64; break;
 #else
             case TOK_SLASH: {
-                const char *helper = is_uns ? "__udivdi3" : "__divdi3";
-                ins = emit(IR_ARG64); ins->a = lhs; ins->imm = 0;
-                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1;
+                const char *helper = i64_divmod_helper(0, is_uns, w);
+                ins = emit(IR_ARG64); ins->a = lhs; ins->imm = 0; ins->wide_bits = w;
+                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1; ins->wide_bits = w;
                 ins = emit(IR_CALL64);
                 ins->dst = new_temp();
                 ins->sym = arena_strdup(lower_arena, helper);
                 ins->nargs = 2;
+                ins->wide_bits = w;
                 return ins->dst;
             }
             case TOK_PERCENT: {
-                const char *helper = is_uns ? "__umoddi3" : "__moddi3";
-                ins = emit(IR_ARG64); ins->a = lhs; ins->imm = 0;
-                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1;
+                const char *helper = i64_divmod_helper(1, is_uns, w);
+                ins = emit(IR_ARG64); ins->a = lhs; ins->imm = 0; ins->wide_bits = w;
+                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1; ins->wide_bits = w;
                 ins = emit(IR_CALL64);
                 ins->dst = new_temp();
                 ins->sym = arena_strdup(lower_arena, helper);
                 ins->nargs = 2;
+                ins->wide_bits = w;
                 return ins->dst;
             }
 #endif
@@ -2853,6 +2948,7 @@ lower_expr(struct cc_node *n)
             ins->dst = new_temp();
             ins->a = lhs;
             ins->b = rhs;
+            ins->wide_bits = w;
             return ins->dst;
         }
 
@@ -2910,7 +3006,7 @@ lower_expr(struct cc_node *n)
                     val = to_float(val, lvalue_type(n->b), lc->type);
                 } else if (is_i64_type(lc->type)) {
                     op = IR_STL64;
-                    val = widen_to_i64(val, lvalue_type(n->b));
+                    val = widen_to_i64(val, lvalue_type(n->b), lc->type);
                 } else {
                     op = IR_STL;
                     if (is_bool_type(lc->type))
@@ -2930,7 +3026,7 @@ lower_expr(struct cc_node *n)
         int addr = lower_addr(n->a);
         struct cc_type *t = lvalue_type(n->a);
         if (is_i64_type(t))
-            val = widen_to_i64(val, lvalue_type(n->b));
+            val = widen_to_i64(val, lvalue_type(n->b), t);
         else if (is_bool_type(t))
             val = to_bool(val, lvalue_type(n->b));
         else if (!is_float_type(t) && !is_aggregate(t))
@@ -3000,13 +3096,9 @@ lower_expr(struct cc_node *n)
             /* a shift count stays a 32-bit value (the i64 shift ops take an
                i32 count); every other i64 operator widens its RHS to i64 */
             int is_shift = (n->op == TOK_SHL_EQ || n->op == TOK_SHR_EQ);
-            if (!is_shift && !is_i64_type(lvalue_type(n->b))) {
-                struct cc_type *rt = lvalue_type(n->b);
-                ins = emit(rt && rt->is_unsigned ? IR_ZEXT64 : IR_SEXT64);
-                ins->dst = new_temp();
-                ins->a = rhs;
-                rhs = ins->dst;
-            }
+            int w = cc_i64_bits(t);          /* wide width of the operation */
+            if (!is_shift)
+                rhs = widen_to_i64(rhs, lvalue_type(n->b), t);
             switch (n->op) {
             case TOK_PLUS_EQ:    ir_op = IR_ADD64; break;
             case TOK_MINUS_EQ:   ir_op = IR_SUB64; break;
@@ -3018,13 +3110,14 @@ lower_expr(struct cc_node *n)
             case TOK_PERCENT_EQ: ir_op = t->is_unsigned ? IR_MODU64 : IR_MODS64; break;
 #else
             case TOK_SLASH_EQ: {
-                const char *h = t->is_unsigned ? "__udivdi3" : "__divdi3";
-                ins = emit(IR_ARG64); ins->a = old_val; ins->imm = 0;
-                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1;
+                const char *h = i64_divmod_helper(0, t->is_unsigned, w);
+                ins = emit(IR_ARG64); ins->a = old_val; ins->imm = 0; ins->wide_bits = w;
+                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1; ins->wide_bits = w;
                 ins = emit(IR_CALL64);
                 ins->dst = new_temp();
                 ins->sym = arena_strdup(lower_arena, h);
                 ins->nargs = 2;
+                ins->wide_bits = w;
                 int new_val = ins->dst;
                 if (n->a->kind == ND_VAR) {
                     struct local *lc = find_local(n->a->name);
@@ -3033,6 +3126,7 @@ lower_expr(struct cc_node *n)
                         ins = emit(IR_STL64);
                         ins->a = new_val;
                         ins->slot = lc->slot;
+                        ins->wide_bits = w;
                         return new_val;
                     }
                 }
@@ -3040,13 +3134,14 @@ lower_expr(struct cc_node *n)
                 return new_val;
             }
             case TOK_PERCENT_EQ: {
-                const char *h = t->is_unsigned ? "__umoddi3" : "__moddi3";
-                ins = emit(IR_ARG64); ins->a = old_val; ins->imm = 0;
-                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1;
+                const char *h = i64_divmod_helper(1, t->is_unsigned, w);
+                ins = emit(IR_ARG64); ins->a = old_val; ins->imm = 0; ins->wide_bits = w;
+                ins = emit(IR_ARG64); ins->a = rhs; ins->imm = 1; ins->wide_bits = w;
                 ins = emit(IR_CALL64);
                 ins->dst = new_temp();
                 ins->sym = arena_strdup(lower_arena, h);
                 ins->nargs = 2;
+                ins->wide_bits = w;
                 int new_val = ins->dst;
                 if (n->a->kind == ND_VAR) {
                     struct local *lc = find_local(n->a->name);
@@ -3055,6 +3150,7 @@ lower_expr(struct cc_node *n)
                         ins = emit(IR_STL64);
                         ins->a = new_val;
                         ins->slot = lc->slot;
+                        ins->wide_bits = w;
                         return new_val;
                     }
                 }
@@ -3092,6 +3188,8 @@ lower_expr(struct cc_node *n)
         ins->dst = new_temp();
         ins->a = old_val;
         ins->b = rhs;
+        if (is_i64_type(t))
+            ins->wide_bits = cc_i64_bits(t);
         int new_val = ins->dst;
         if (is_bool_type(t))            /* the result is a _Bool: normalize */
             new_val = to_bool(new_val, t);
@@ -3112,6 +3210,8 @@ lower_expr(struct cc_node *n)
                 ins->slot = lc->slot;
                 if (op == IR_FSTL)
                     ins->imm = fwidth(lc->type);
+                else if (op == IR_STL64)
+                    ins->wide_bits = cc_i64_bits(lc->type);
                 return new_val;
             }
         }
@@ -3143,6 +3243,7 @@ lower_expr(struct cc_node *n)
         int dc;
         int add_op;
         int stl_op;
+        int iw = is_i64_type(t) ? cc_i64_bits(t) : 0;
         if (is_i64_type(t)) {
             dc = lower_const64(n->kind == ND_PRE_INC ? delta : -delta);
             add_op = IR_ADD64;
@@ -3156,6 +3257,7 @@ lower_expr(struct cc_node *n)
         ins->dst = new_temp();
         ins->a = old_val;
         ins->b = dc;
+        ins->wide_bits = iw;
         int new_val = ins->dst;
         if (n->a->kind == ND_VAR) {
             struct local *lc = find_local(n->a->name);
@@ -3163,6 +3265,7 @@ lower_expr(struct cc_node *n)
                 ins = emit(stl_op);
                 ins->a = new_val;
                 ins->slot = lc->slot;
+                ins->wide_bits = iw;
                 return new_val;
             }
         }
@@ -3195,6 +3298,7 @@ lower_expr(struct cc_node *n)
         int dc;
         int add_op;
         int stl_op;
+        int iw = is_i64_type(t) ? cc_i64_bits(t) : 0;
         if (is_i64_type(t)) {
             dc = lower_const64(n->kind == ND_POST_INC ? delta : -delta);
             add_op = IR_ADD64;
@@ -3208,6 +3312,7 @@ lower_expr(struct cc_node *n)
         ins->dst = new_temp();
         ins->a = old_val;
         ins->b = dc;
+        ins->wide_bits = iw;
         int new_val = ins->dst;
         if (n->a->kind == ND_VAR) {
             struct local *lc = find_local(n->a->name);
@@ -3215,6 +3320,7 @@ lower_expr(struct cc_node *n)
                 ins = emit(stl_op);
                 ins->a = new_val;
                 ins->slot = lc->slot;
+                ins->wide_bits = iw;
                 return old_val;
             }
         }
@@ -3261,27 +3367,30 @@ lower_expr(struct cc_node *n)
         emit_label(ltrue);
         int tv = lower_expr(n->b);
         if (flt) tv = to_float(tv, lvalue_type(n->b), t);
-        else if (is_i64_type(t)) tv = widen_branch_to_i64(tv, lvalue_type(n->b));
+        else if (is_i64_type(t)) tv = widen_branch_to_i64(tv, lvalue_type(n->b), t);
         ins = emit(stl);
         ins->a = tv;
         ins->slot = slot;
         if (flt) ins->imm = fwidth(t);
+        else if (wide) ins->wide_bits = cc_i64_bits(t);
         emit_jmp(lend);
 
         emit_label(lfalse);
         int fv = lower_expr(n->c);
         if (flt) fv = to_float(fv, lvalue_type(n->c), t);
-        else if (is_i64_type(t)) fv = widen_branch_to_i64(fv, lvalue_type(n->c));
+        else if (is_i64_type(t)) fv = widen_branch_to_i64(fv, lvalue_type(n->c), t);
         ins = emit(stl);
         ins->a = fv;
         ins->slot = slot;
         if (flt) ins->imm = fwidth(t);
+        else if (wide) ins->wide_bits = cc_i64_bits(t);
 
         emit_label(lend);
         ins = emit(flt ? IR_FLDL : wide ? IR_LDL64 : IR_LDL);
         ins->dst = new_temp();
         ins->slot = slot;
         if (flt) ins->imm = fwidth(t);
+        else if (wide) ins->wide_bits = cc_i64_bits(t);
         return ins->dst;
     }
 
@@ -3295,6 +3404,8 @@ lower_expr(struct cc_node *n)
         reject_ldouble(to, n->line);        /* a cast producing a long double */
         reject_ldouble(from, n->line);      /* or consuming one */
         int val = lower_expr(n->a);
+        if (to && to->kind == TY_VOID)
+            return val;                     /* (void)expr: evaluate, discard */
         if (is_bool_type(to))               /* (_Bool)x normalizes to 0/1 */
             return to_bool(val, from);
         if (to && is_float_type(to) && !is_float_type(from)) {
@@ -3302,6 +3413,7 @@ lower_expr(struct cc_node *n)
                 ins = emit(IR_TRUNC64);
                 ins->dst = new_temp();
                 ins->a = val;
+                ins->wide_bits = cc_i64_bits(from);
                 val = ins->dst;
             }
             ins = emit(IR_ITOF);
@@ -3320,6 +3432,7 @@ lower_expr(struct cc_node *n)
                 ins = emit(IR_SEXT64);
                 ins->dst = new_temp();
                 ins->a = val;
+                ins->wide_bits = cc_i64_bits(to);
                 return ins->dst;
             }
             return narrow_to(val, to);
@@ -3339,14 +3452,21 @@ lower_expr(struct cc_node *n)
             ins = emit(from && from->is_unsigned ? IR_ZEXT64 : IR_SEXT64);
             ins->dst = new_temp();
             ins->a = val;
+            ins->wide_bits = cc_i64_bits(to);
             return ins->dst;
         }
         if (to && !is_i64_type(to) && is_i64_type(from)) {
             ins = emit(IR_TRUNC64);
             ins->dst = new_temp();
             ins->a = val;
+            ins->wide_bits = cc_i64_bits(from);
             return narrow_to(ins->dst, to);
         }
+        /* both wide, but a target whose wide family spans two widths (the
+           TMS9995) may still need a long <-> long long conversion.  A no-op on
+           every other target, where cc_i64_bits is always 0. */
+        if (to && from && is_i64_type(to) && is_i64_type(from))
+            return widen_to_i64(val, from, to);
         return narrow_to(val, to);
     }
 
@@ -3419,7 +3539,11 @@ lower_expr(struct cc_node *n)
                     ins->a = ptr;
                     return ins->dst;
                 }
+#ifdef CC_TMS9995
+                ins = emit(IR_LH);  /* int/pointer is one 2-byte word here */
+#else
                 ins = emit(IR_LW);
+#endif
                 ins->dst = new_temp();
                 ins->a = ptr;
                 return ins->dst;
@@ -3486,7 +3610,7 @@ lower_expr(struct cc_node *n)
            slots do not all fit in the remaining registers is passed wholly in
            memory rather than split across a register and the stack.  ABI_NINT
            integer arg registers (SysV rdi..r9 = 6; AAPCS64 x0..x7 = 8), 8 fp. */
-#if defined(CC_ARM64) || defined(CC_RISCV)
+#if defined(CC_ARM64) || defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32)
         int abi_nint = 8;
 #else
         int abi_nint = 6;
@@ -3525,20 +3649,24 @@ lower_expr(struct cc_node *n)
             struct cc_type *at = pp ? pp->type : lvalue_type(a);
             reject_ldouble(at, n->line);
             if ((neb = abi_agg(at, cls)) > 0) {
-#ifdef CC_RISCV
-                /* RISC-V ilp32: a <=8-byte struct decomposes into 1-2 plain
-                   word args (4-byte IR_LW), placed in a0.. by the backend.  A
-                   2-word struct splits naturally (last register, then stack);
-                   there is no x86/arm64 all-or-nothing on RISC-V. */
+#if defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32)
+                /* RISC-V: a struct up to two XLEN registers decomposes into 1-2
+                   plain word args (one XLEN each), placed in a0.. by the
+                   backend.  A 2-word struct splits naturally (last register,
+                   then stack); there is no x86/arm64 all-or-nothing on RISC-V.
+                   On rv32 a word is a 4-byte IR_LW (i32 arg); on rv64 it is an
+                   8-byte IR_LD64 (i64 arg), so the eightbyte rides one gp reg. */
                 int rbase = lower_expr(a);
                 for (int j = 0; j < neb; j++) {
-                    int raddr = j ? emit_addr_add(rbase, emit_addr_const(4 * j))
+                    int raddr = j ? emit_addr_add(rbase,
+                                        emit_addr_const(ABI_SLOT_BYTES * j))
                                   : rbase;
-                    struct ir_insn *rld = emit(IR_LW);
+                    struct ir_insn *rld = emit(ABI_SLOT_BYTES == 8
+                                               ? IR_LD64 : IR_LW);
                     rld->dst = new_temp();
                     rld->a = raddr;
                     args[nargs] = rld->dst;
-                    arg_kind[nargs] = 0;
+                    arg_kind[nargs] = ABI_SLOT_BYTES == 8 ? 2 : 0;
                     arg_fw[nargs] = 0;
                     arg_vararg[nargs] = this_vararg;
                     nargs++;
@@ -3604,7 +3732,7 @@ lower_expr(struct cc_node *n)
 #endif /* !CC_RISCV */
             }
             if (abi_struct_mem(at)) {
-#if defined(CC_ARM64) || defined(CC_RISCV) || defined(CC_WASM)
+#if defined(CC_ARM64) || defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32) || defined(CC_WASM)
                 /* AAPCS64, RISC-V ilp32 (>8 bytes), and WASM (every struct):
                    pass a pointer to a caller-made copy (value semantics: the
                    callee must not see later mutations) */
@@ -3613,7 +3741,7 @@ lower_expr(struct cc_node *n)
                 emit_aggregate_copy(emit_addr_slot(cslot), src,
                                     cc_type_size(at));
                 args[nargs] = emit_addr_slot(cslot);
-#if defined(CC_RISCV) || defined(CC_WASM)
+#if defined(CC_RISCV) || defined(CC_ARM32) || defined(CC_WASM)
                 arg_kind[nargs] = 0;    /* a 4-byte pointer in one arg word */
 #else
                 arg_kind[nargs] = 2;    /* the pointer rides a gp reg */
@@ -3640,6 +3768,35 @@ lower_expr(struct cc_node *n)
                 continue;
 #endif
             }
+#if defined(CC_TMS9995)
+            if (at && (at->kind == TY_STRUCT || at->kind == TY_UNION)) {
+                /* The 16-bit TMS9995 passes a by-value struct as its 2-byte
+                   words on the stack.  abi_agg does not classify a struct here,
+                   so decompose it into ceil(size/2) word arguments, each loaded
+                   (copied) from the struct's address so value semantics hold;
+                   the callee reads them back from its struct-sized parameter
+                   slot. */
+                int sbase = lower_expr(a);
+                int swords = (cc_type_size(at) + 1) / 2;
+                for (int j = 0; j < swords; j++) {
+                    int saddr = j ? emit_addr_add(sbase, emit_addr_const(2 * j))
+                                  : sbase;
+                    ins = emit(IR_LH);
+                    ins->dst = new_temp();
+                    ins->a = saddr;
+                    args[nargs] = ins->dst;
+                    arg_kind[nargs] = 0;
+                    arg_fw[nargs] = 0;
+                    arg_vararg[nargs] = this_vararg;
+                    if (iu < abi_nint)
+                        iu++;
+                    nargs++;
+                }
+                if (pp)
+                    pp = pp->next;
+                continue;
+            }
+#endif
 #if defined(CC_M68K) || defined(CC_MIPS)
             if (at && (at->kind == TY_STRUCT || at->kind == TY_UNION)) {
                 /* ColdFire and MIPS o32 pass a by-value struct as its words in
@@ -3700,7 +3857,7 @@ lower_expr(struct cc_node *n)
                 arg_kind[nargs] = 2;
                 if (iu < abi_nint)
                     iu++;
-                args[nargs] = widen_to_i64(args[nargs], lvalue_type(a));
+                args[nargs] = widen_to_i64(args[nargs], lvalue_type(a), at);
             } else if (pp && is_bool_type(at)) {
                 /* a _Bool parameter: normalize the argument to 0/1 (handles an
                    i64 or float source too, so no separate TRUNC64 is needed) */
@@ -3721,6 +3878,7 @@ lower_expr(struct cc_node *n)
                     ins = emit(IR_TRUNC64);
                     ins->dst = new_temp();
                     ins->a = args[nargs];
+                    ins->wide_bits = cc_i64_bits(lvalue_type(a));
                     args[nargs] = ins->dst;
                 }
             }
@@ -3804,6 +3962,8 @@ lower_expr(struct cc_node *n)
             ins->call_void = callee_void;
             if (fret)
                 ins->imm = fwidth(callee_type->base);   /* single vs double */
+            else if (i64ret && callee_type)
+                ins->wide_bits = cc_i64_bits(callee_type->base);
         } else {
             int op = fret ? IR_FCALL : i64ret ? IR_CALL64 : IR_CALL;
             ins = emit(op);
@@ -3814,6 +3974,8 @@ lower_expr(struct cc_node *n)
             ins->call_void = callee_void;
             if (fret)
                 ins->imm = fwidth(callee_type->base);   /* single vs double */
+            else if (i64ret && callee_type)
+                ins->wide_bits = cc_i64_bits(callee_type->base);
         }
         if (mem_ret_slot >= 0)
             /* the call wrote the struct into our result slot; yield its
@@ -3871,12 +4033,14 @@ emit_zero_fill(int base_addr, int size)
     struct ir_insn *ins;
     int z = lower_const(0);
     int off = 0;
+#if CC_INT_SIZE >= 4
     while (size - off >= 4) {
         int da = off ? emit_addr_add(base_addr, emit_addr_const(off)) : base_addr;
         ins = emit(IR_SW); ins->a = da; ins->b = z;
         off += 4;
     }
-    if (size - off >= 2) {
+#endif
+    while (size - off >= 2) {
         int da = off ? emit_addr_add(base_addr, emit_addr_const(off)) : base_addr;
         ins = emit(IR_SH); ins->a = da; ins->b = z;
         off += 2;
@@ -3908,7 +4072,7 @@ store_leaf(int base_addr, int off, struct cc_type *ft, struct cc_node *e)
     if (is_float_type(ft))
         val = to_float(val, st, ft);
     else if (is_i64_type(ft))
-        val = widen_to_i64(val, st);
+        val = widen_to_i64(val, st, ft);
     else if (is_bool_type(ft))
         val = to_bool(val, st);
     int addr = off ? emit_addr_add(base_addr, emit_addr_const(off))
@@ -4249,7 +4413,7 @@ lower_local_decl(struct cc_node *n)
             val = to_float(val, lvalue_type(n->a), t);
         } else if (is_i64_type(t)) {
             op = IR_STL64;
-            val = widen_to_i64(val, lvalue_type(n->a));
+            val = widen_to_i64(val, lvalue_type(n->a), t);
         } else {
             op = IR_STL;
             if (is_bool_type(t))
@@ -4429,15 +4593,18 @@ lower_stmt(struct cc_node *n)
            equality compare; a 32-bit compare only sees the low word, so an i64
            switch would never match a case (and a case constant above 32 bits
            would be truncated). */
-        int wide = is_i64_type(lvalue_type(n->a));
+        struct cc_type *ctrl_type = lvalue_type(n->a);
+        int wide = is_i64_type(ctrl_type);
+        int ctrl_w = wide ? cc_i64_bits(ctrl_type) : 0;
 
         for (int i = 0; i < sw.ncases; i++) {
-            int cv = wide ? lower_const64(sw.case_vals[i])
+            int cv = wide ? lower_const64_t(sw.case_vals[i], ctrl_type)
                           : lower_const(sw.case_vals[i]);
             ins = emit(wide ? IR_CMP64EQ : IR_CMPEQ);
             ins->dst = new_temp();
             ins->a = val;
             ins->b = cv;
+            ins->wide_bits = ctrl_w;
             emit_bnz(ins->dst, sw.case_labels[i]);
         }
         if (sw.default_label >= 0)
@@ -4505,7 +4672,7 @@ lower_stmt(struct cc_node *n)
                    bytes: 8 on LP64 (x86-64 / arm64), 4 on the ILP32 targets
                    (RISC-V / ColdFire / MIPS). */
                 struct ir_insn *ld;
-#if CC_PTR_SIZE == 4
+#if CC_PTR_SIZE != 8
                 ld = emit(IR_LDL);
                 ld->dst = new_temp();
                 ld->slot = cur_fn_sret_slot;
@@ -4531,7 +4698,7 @@ lower_stmt(struct cc_node *n)
                 return;
             }
             if (cur_fn_returns_i64)
-                val = widen_to_i64(val, lvalue_type(n->a));
+                val = widen_to_i64(val, lvalue_type(n->a), cur_fn_ret_type);
             else if (cur_fn_returns_float)
                 val = to_float(val, lvalue_type(n->a), cur_fn_ret_type);
             else if (is_bool_type(cur_fn_ret_type))
@@ -4543,6 +4710,8 @@ lower_stmt(struct cc_node *n)
             ins->a = val;
             if (op == IR_FRETV)
                 ins->imm = fwidth(cur_fn_ret_type);   /* single vs double */
+            else if (op == IR_RETV64)
+                ins->wide_bits = cc_i64_bits(cur_fn_ret_type);
         } else {
             emit(IR_RET);
         }
@@ -4579,7 +4748,7 @@ lower_stmt(struct cc_node *n)
             return;
         }
 #if !defined(CC_MIPS) && !defined(CC_M68K) && !defined(CC_RISCV) && \
-    !defined(X86_BITS) && !defined(CC_ARM64)
+    !defined(CC_RISCV64) && !defined(CC_ARM32) && !defined(X86_BITS) && !defined(CC_ARM64)
         /* Extended asm (operand constraints and %N substitution) is
            implemented per backend; a target not yet covered takes only the
            basic (verbatim) form. */
@@ -4775,11 +4944,19 @@ lower_function(struct cc_node *fndef)
         int sz = cc_type_size(p->type);
         int pcls[4], neb = abi_agg(p->type, pcls);
         int mem_ptr = 0;
-#if defined(CC_ARM64) || defined(CC_RISCV) || defined(CC_WASM)
+#if defined(CC_ARM64) || defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32) || defined(CC_WASM)
         mem_ptr = (neb < 0);            /* a pointer to a caller copy */
 #endif
         int palign = cc_type_align(p->type);
         if (is_float_type(p->type) && sz < 8) {
+#ifdef CC_TMS9995
+            /* On the 16-bit TMS9995 a single-precision float is a two-word
+               value: it rides a 4-byte, word-aligned home, matching the two
+               words the caller pushes.  Forcing the 8-byte o32 home below would
+               put the next float parameter two words too high. */
+            sz = 2 * CC_INT_SIZE;       /* 4 bytes */
+            palign = CC_INT_SIZE;       /* word-aligned */
+#else
             sz = 8;
             /* A single-float parameter rides an 8-byte, 8-aligned doubleword
                home in the o32 argument structure (the MIPS caller passes every
@@ -4789,12 +4966,19 @@ lower_function(struct cc_node *fndef)
                hidden struct-return pointer); only the MIPS backend reads this
                alignment, so it is inert elsewhere. */
             palign = 8;
-        } else if (is_i64_type(p->type) && sz < 8)
-            sz = 8;
+#endif
+        } else if (is_i64_type(p->type) && sz < 2 * CC_INT_SIZE)
+            sz = 2 * CC_INT_SIZE;   /* a wide value's home: 8 bytes on the flat
+                                       targets, two words (4) on TMS9995 */
         else if (neb > 0 && sz < neb * ABI_SLOT_BYTES)
             sz = neb * ABI_SLOT_BYTES;  /* room to reconstruct the slots */
+#ifdef CC_TMS9995
+        else if (sz < 2)
+            sz = 2;                     /* one 16-bit stack word, the TMS9995 min */
+#else
         else if (sz < 4)
             sz = 4;
+#endif
         for (int j = 0; j < 4; j++)
             fn->param_cls[4 * nparams + j] = -1;
         if (mem_ptr) {                  /* one gp reg holds the ptr */
@@ -4852,7 +5036,7 @@ lower_function(struct cc_node *fndef)
        into the local copy, before the body runs.  The incoming pointer is 8
        bytes on LP64 (IR_LDL64), 4 bytes on the ilp32 targets (IR_LDL). */
     for (int m = 0; m < nmemparam; m++) {
-#if defined(CC_RISCV) || defined(CC_WASM)
+#if defined(CC_RISCV) || defined(CC_ARM32) || defined(CC_WASM) || defined(CC_TMS9995)
         struct ir_insn *ld = emit(IR_LDL);
 #else
         struct ir_insn *ld = emit(IR_LDL64);
@@ -4873,7 +5057,7 @@ lower_function(struct cc_node *fndef)
             /* no explicit return (UB): still hand back the hidden pointer
                (CC_PTR_SIZE bytes: 8 on LP64, 4 on the ILP32 targets) */
             int p;
-#if CC_PTR_SIZE == 4
+#if CC_PTR_SIZE != 8
             ins = emit(IR_LDL);
             ins->dst = new_temp();
             ins->slot = cur_fn_sret_slot;
@@ -4898,6 +5082,7 @@ lower_function(struct cc_node *fndef)
             int z = lower_const64(0);
             ins = emit(IR_RETV64);
             ins->a = z;
+            ins->wide_bits = cc_i64_bits(cur_fn_ret_type);
         } else {
             int z = lower_const(0);
             ins = emit(IR_RETV);
@@ -5025,7 +5210,7 @@ lower_global_decl(struct cc_node *gn)
         g->arr_size = (t->array_len > 0 && esz > 0)
             ? cc_type_size(t) / esz : 0;
     } else if (t->kind == TY_PTR) {
-        g->base_type = ADDR64 ? IR_I64 : IR_I32;
+        g->base_type = ADDR64 ? IR_I64 : CC_PTR_SIZE == 2 ? IR_I16 : IR_I32;
         g->is_ptr = 1;
     } else {
         g->base_type = type_to_ir(t);

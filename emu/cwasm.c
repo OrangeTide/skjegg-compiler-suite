@@ -421,9 +421,15 @@ rd_block(struct rd *r, uint32_t n)
 static uint32_t
 imm_u32(const uint8_t *p, uint32_t *ppc)
 {
-	uint32_t pos = *ppc, v = 0, shift = 0;
-	uint8_t b;
+	uint32_t pos = *ppc, v, shift;
+	uint8_t b = p[pos++];
 
+	if (b < 0x80) {			/* one byte covers the common case */
+		*ppc = pos;
+		return b;
+	}
+	v = b & 0x7f;
+	shift = 7;
 	do {
 		b = p[pos++];
 		v |= (uint32_t)(b & 0x7f) << shift;
@@ -440,7 +446,12 @@ imm_sleb(const uint8_t *p, uint32_t *ppc)
 	uint32_t pos = *ppc;
 	uint64_t v = 0;
 	int shift = 0;
-	uint8_t b;
+	uint8_t b = p[pos];
+
+	if (b < 0x80) {			/* one byte: value in -64..63 */
+		*ppc = pos + 1;
+		return (b & 0x40) ? (int64_t)b - 0x80 : (int64_t)b;
+	}
 
 	do {
 		b = p[pos++];
@@ -1909,6 +1920,25 @@ enter_func(struct cwasm *vm, uint32_t fidx, uint32_t *psp, uint32_t *pfp,
 	if (ea + (n) > vm->mem_size) goto trap_mem; \
 } while (0)
 
+/* Opcode dispatch: a computed-goto (threaded) loop on GCC and Clang, a
+ * plain switch everywhere else. Threading gives each handler its own
+ * indirect branch, which the CPU predicts far better than the single
+ * shared branch a switch compiles to. The handler bodies are identical
+ * either way; only OPC() (the case or label), NEXT (end of a handler)
+ * and REDISPATCH (resume after a control-flow transfer) differ. Define
+ * CWASM_SWITCH_DISPATCH to force the portable switch on GCC too.
+ */
+#if defined(__GNUC__) && !defined(CWASM_SWITCH_DISPATCH)
+#define CWASM_THREADED	1
+#define OPC(x)		L_##x
+#define NEXT		goto *dtab[bytes[pc++]]
+#define REDISPATCH	goto *dtab[bytes[pc++]]
+#else
+#define OPC(x)		case x
+#define NEXT		break
+#define REDISPATCH	continue
+#endif
+
 /** Interpret a call to fidx with its arguments already on the stack. */
 static int
 exec_body(struct cwasm *vm, uint32_t fidx)
@@ -1927,6 +1957,74 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 	double vd;
 	int rc;
 
+#ifdef CWASM_THREADED
+	static const void *const dtab[256] = {
+		[0x00] = &&L_0x00, [0x01] = &&L_0x01, [0x02] = &&L_0x02, [0x03] = &&L_0x03,
+		[0x04] = &&L_0x04, [0x05] = &&L_0x05, [0x06] = &&L_bad, [0x07] = &&L_bad,
+		[0x08] = &&L_bad, [0x09] = &&L_bad, [0x0a] = &&L_bad, [0x0b] = &&L_0x0b,
+		[0x0c] = &&L_0x0c, [0x0d] = &&L_0x0d, [0x0e] = &&L_0x0e, [0x0f] = &&L_0x0f,
+		[0x10] = &&L_0x10, [0x11] = &&L_0x11, [0x12] = &&L_bad, [0x13] = &&L_bad,
+		[0x14] = &&L_bad, [0x15] = &&L_bad, [0x16] = &&L_bad, [0x17] = &&L_bad,
+		[0x18] = &&L_bad, [0x19] = &&L_bad, [0x1a] = &&L_0x1a, [0x1b] = &&L_0x1b,
+		[0x1c] = &&L_bad, [0x1d] = &&L_bad, [0x1e] = &&L_bad, [0x1f] = &&L_bad,
+		[0x20] = &&L_0x20, [0x21] = &&L_0x21, [0x22] = &&L_0x22, [0x23] = &&L_0x23,
+		[0x24] = &&L_0x24, [0x25] = &&L_bad, [0x26] = &&L_bad, [0x27] = &&L_bad,
+		[0x28] = &&L_0x28, [0x29] = &&L_0x29, [0x2a] = &&L_0x2a, [0x2b] = &&L_0x2b,
+		[0x2c] = &&L_0x2c, [0x2d] = &&L_0x2d, [0x2e] = &&L_0x2e, [0x2f] = &&L_0x2f,
+		[0x30] = &&L_0x30, [0x31] = &&L_0x31, [0x32] = &&L_0x32, [0x33] = &&L_0x33,
+		[0x34] = &&L_0x34, [0x35] = &&L_0x35, [0x36] = &&L_0x36, [0x37] = &&L_0x37,
+		[0x38] = &&L_0x38, [0x39] = &&L_0x39, [0x3a] = &&L_0x3a, [0x3b] = &&L_0x3b,
+		[0x3c] = &&L_0x3c, [0x3d] = &&L_0x3d, [0x3e] = &&L_0x3e, [0x3f] = &&L_0x3f,
+		[0x40] = &&L_0x40, [0x41] = &&L_0x41, [0x42] = &&L_0x42, [0x43] = &&L_0x43,
+		[0x44] = &&L_0x44, [0x45] = &&L_0x45, [0x46] = &&L_0x46, [0x47] = &&L_0x47,
+		[0x48] = &&L_0x48, [0x49] = &&L_0x49, [0x4a] = &&L_0x4a, [0x4b] = &&L_0x4b,
+		[0x4c] = &&L_0x4c, [0x4d] = &&L_0x4d, [0x4e] = &&L_0x4e, [0x4f] = &&L_0x4f,
+		[0x50] = &&L_0x50, [0x51] = &&L_0x51, [0x52] = &&L_0x52, [0x53] = &&L_0x53,
+		[0x54] = &&L_0x54, [0x55] = &&L_0x55, [0x56] = &&L_0x56, [0x57] = &&L_0x57,
+		[0x58] = &&L_0x58, [0x59] = &&L_0x59, [0x5a] = &&L_0x5a, [0x5b] = &&L_0x5b,
+		[0x5c] = &&L_0x5c, [0x5d] = &&L_0x5d, [0x5e] = &&L_0x5e, [0x5f] = &&L_0x5f,
+		[0x60] = &&L_0x60, [0x61] = &&L_0x61, [0x62] = &&L_0x62, [0x63] = &&L_0x63,
+		[0x64] = &&L_0x64, [0x65] = &&L_0x65, [0x66] = &&L_0x66, [0x67] = &&L_0x67,
+		[0x68] = &&L_0x68, [0x69] = &&L_0x69, [0x6a] = &&L_0x6a, [0x6b] = &&L_0x6b,
+		[0x6c] = &&L_0x6c, [0x6d] = &&L_0x6d, [0x6e] = &&L_0x6e, [0x6f] = &&L_0x6f,
+		[0x70] = &&L_0x70, [0x71] = &&L_0x71, [0x72] = &&L_0x72, [0x73] = &&L_0x73,
+		[0x74] = &&L_0x74, [0x75] = &&L_0x75, [0x76] = &&L_0x76, [0x77] = &&L_0x77,
+		[0x78] = &&L_0x78, [0x79] = &&L_0x79, [0x7a] = &&L_0x7a, [0x7b] = &&L_0x7b,
+		[0x7c] = &&L_0x7c, [0x7d] = &&L_0x7d, [0x7e] = &&L_0x7e, [0x7f] = &&L_0x7f,
+		[0x80] = &&L_0x80, [0x81] = &&L_0x81, [0x82] = &&L_0x82, [0x83] = &&L_0x83,
+		[0x84] = &&L_0x84, [0x85] = &&L_0x85, [0x86] = &&L_0x86, [0x87] = &&L_0x87,
+		[0x88] = &&L_0x88, [0x89] = &&L_0x89, [0x8a] = &&L_0x8a, [0x8b] = &&L_0x8b,
+		[0x8c] = &&L_0x8c, [0x8d] = &&L_0x8d, [0x8e] = &&L_0x8e, [0x8f] = &&L_0x8f,
+		[0x90] = &&L_0x90, [0x91] = &&L_0x91, [0x92] = &&L_0x92, [0x93] = &&L_0x93,
+		[0x94] = &&L_0x94, [0x95] = &&L_0x95, [0x96] = &&L_0x96, [0x97] = &&L_0x97,
+		[0x98] = &&L_0x98, [0x99] = &&L_0x99, [0x9a] = &&L_0x9a, [0x9b] = &&L_0x9b,
+		[0x9c] = &&L_0x9c, [0x9d] = &&L_0x9d, [0x9e] = &&L_0x9e, [0x9f] = &&L_0x9f,
+		[0xa0] = &&L_0xa0, [0xa1] = &&L_0xa1, [0xa2] = &&L_0xa2, [0xa3] = &&L_0xa3,
+		[0xa4] = &&L_0xa4, [0xa5] = &&L_0xa5, [0xa6] = &&L_0xa6, [0xa7] = &&L_0xa7,
+		[0xa8] = &&L_0xa8, [0xa9] = &&L_0xa9, [0xaa] = &&L_0xaa, [0xab] = &&L_0xab,
+		[0xac] = &&L_0xac, [0xad] = &&L_0xad, [0xae] = &&L_0xae, [0xaf] = &&L_0xaf,
+		[0xb0] = &&L_0xb0, [0xb1] = &&L_0xb1, [0xb2] = &&L_0xb2, [0xb3] = &&L_0xb3,
+		[0xb4] = &&L_0xb4, [0xb5] = &&L_0xb5, [0xb6] = &&L_0xb6, [0xb7] = &&L_0xb7,
+		[0xb8] = &&L_0xb8, [0xb9] = &&L_0xb9, [0xba] = &&L_0xba, [0xbb] = &&L_0xbb,
+		[0xbc] = &&L_0xbc, [0xbd] = &&L_0xbd, [0xbe] = &&L_0xbe, [0xbf] = &&L_0xbf,
+		[0xc0] = &&L_0xc0, [0xc1] = &&L_0xc1, [0xc2] = &&L_0xc2, [0xc3] = &&L_0xc3,
+		[0xc4] = &&L_0xc4, [0xc5] = &&L_bad, [0xc6] = &&L_bad, [0xc7] = &&L_bad,
+		[0xc8] = &&L_bad, [0xc9] = &&L_bad, [0xca] = &&L_bad, [0xcb] = &&L_bad,
+		[0xcc] = &&L_bad, [0xcd] = &&L_bad, [0xce] = &&L_bad, [0xcf] = &&L_bad,
+		[0xd0] = &&L_bad, [0xd1] = &&L_bad, [0xd2] = &&L_bad, [0xd3] = &&L_bad,
+		[0xd4] = &&L_bad, [0xd5] = &&L_bad, [0xd6] = &&L_bad, [0xd7] = &&L_bad,
+		[0xd8] = &&L_bad, [0xd9] = &&L_bad, [0xda] = &&L_bad, [0xdb] = &&L_bad,
+		[0xdc] = &&L_bad, [0xdd] = &&L_bad, [0xde] = &&L_bad, [0xdf] = &&L_bad,
+		[0xe0] = &&L_bad, [0xe1] = &&L_bad, [0xe2] = &&L_bad, [0xe3] = &&L_bad,
+		[0xe4] = &&L_bad, [0xe5] = &&L_bad, [0xe6] = &&L_bad, [0xe7] = &&L_bad,
+		[0xe8] = &&L_bad, [0xe9] = &&L_bad, [0xea] = &&L_bad, [0xeb] = &&L_bad,
+		[0xec] = &&L_bad, [0xed] = &&L_bad, [0xee] = &&L_bad, [0xef] = &&L_bad,
+		[0xf0] = &&L_bad, [0xf1] = &&L_bad, [0xf2] = &&L_bad, [0xf3] = &&L_bad,
+		[0xf4] = &&L_bad, [0xf5] = &&L_bad, [0xf6] = &&L_bad, [0xf7] = &&L_bad,
+		[0xf8] = &&L_bad, [0xf9] = &&L_bad, [0xfa] = &&L_bad, [0xfb] = &&L_bad,
+		[0xfc] = &&L_0xfc, [0xfd] = &&L_bad, [0xfe] = &&L_bad, [0xff] = &&L_bad,
+	};
+#endif
 	rc = enter_func(vm, fidx, &sp, &fp, cp, &pc);
 	if (rc != CWASM_OK) goto fail;
 	if (fp == 0) {			/* an import: nothing to interpret */
@@ -1935,18 +2033,22 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 	}
 	fr = &frames[fp - 1];
 
+#ifdef CWASM_THREADED
+	NEXT;
+#else
 	for (;;) {
 		switch (bytes[pc++]) {
+#endif
 
 		/**** control flow ****/
 
-		case 0x00:			/* unreachable */
+		OPC(0x00):			/* unreachable */
 			rc = CWASM_TRAP;
 			goto fail;
-		case 0x01:			/* nop */
-			break;
-		case 0x02:			/* block */
-		case 0x03:			/* loop */
+		OPC(0x01):			/* nop */
+			NEXT;
+		OPC(0x02):			/* block */
+		OPC(0x03):			/* loop */
 			blk = find_block(vm, pc - 1);
 			if (!blk) goto bad_block;
 			pc++;			/* block type */
@@ -1959,8 +2061,8 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 			l->arity = blk->arity;
 			l->loop = blk->loop;
 			l->pc = blk->loop ? blk->pc + 2 : blk->end_pc + 1;
-			break;
-		case 0x04: {			/* if */
+			NEXT;
+		OPC(0x04): {			/* if */
 			int taken;
 
 			blk = find_block(vm, pc - 1);
@@ -1969,7 +2071,7 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 			taken = stack[--sp].i32 != 0;
 			if (!taken && !blk->else_pc) {
 				pc = blk->end_pc + 1;	/* nothing to run */
-				break;
+				NEXT;
 			}
 			if (cp >= CWASM_CTRL_SIZE) {
 				rc = CWASM_TRAP_DEPTH;
@@ -1981,25 +2083,25 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 			l->loop = 0;
 			l->pc = blk->end_pc + 1;
 			if (!taken) pc = blk->else_pc + 1;
-			break;
+			NEXT;
 		}
-		case 0x05:			/* else: leave the then arm */
+		OPC(0x05):			/* else: leave the then arm */
 			pc = ctrl[--cp].pc;
-			break;
-		case 0x0b:			/* end */
+			NEXT;
+		OPC(0x0b):			/* end */
 			if (cp > fr->cp) {
 				cp--;
-				break;
+				NEXT;
 			}
 			goto do_return;
-		case 0x0c:			/* br */
+		OPC(0x0c):			/* br */
 			depth = imm_u32(bytes, &pc);
 			goto do_br;
-		case 0x0d:			/* br_if */
+		OPC(0x0d):			/* br_if */
 			depth = imm_u32(bytes, &pc);
 			if (stack[--sp].i32) goto do_br;
-			break;
-		case 0x0e: {			/* br_table */
+			NEXT;
+		OPC(0x0e): {			/* br_table */
 			uint32_t sel;
 
 			n = imm_u32(bytes, &pc);
@@ -2015,15 +2117,15 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 			}
 			goto do_br;
 		}
-		case 0x0f:			/* return */
+		OPC(0x0f):			/* return */
 			goto do_return;
-		case 0x10:			/* call */
+		OPC(0x10):			/* call */
 			idx = imm_u32(bytes, &pc);
 			rc = enter_func(vm, idx, &sp, &fp, cp, &pc);
 			if (rc != CWASM_OK) goto fail;
 			fr = &frames[fp - 1];
-			break;
-		case 0x11: {			/* call_indirect */
+			NEXT;
+		OPC(0x11): {			/* call_indirect */
 			uint32_t ti = imm_u32(bytes, &pc);
 
 			imm_u32(bytes, &pc);	/* table index */
@@ -2037,160 +2139,160 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 			rc = enter_func(vm, idx, &sp, &fp, cp, &pc);
 			if (rc != CWASM_OK) goto fail;
 			fr = &frames[fp - 1];
-			break;
+			NEXT;
 		}
 
 		/**** parametric and variables ****/
 
-		case 0x1a:			/* drop */
+		OPC(0x1a):			/* drop */
 			sp--;
-			break;
-		case 0x1b:			/* select */
+			NEXT;
+		OPC(0x1b):			/* select */
 			sp -= 2;
 			if (!stack[sp + 1].i32)
 				stack[sp - 1] = stack[sp];
-			break;
-		case 0x20:			/* local.get */
+			NEXT;
+		OPC(0x20):			/* local.get */
 			stack[sp++] = stack[fr->locals + imm_u32(bytes, &pc)];
-			break;
-		case 0x21:			/* local.set */
+			NEXT;
+		OPC(0x21):			/* local.set */
 			stack[fr->locals + imm_u32(bytes, &pc)] = stack[--sp];
-			break;
-		case 0x22:			/* local.tee */
+			NEXT;
+		OPC(0x22):			/* local.tee */
 			stack[fr->locals + imm_u32(bytes, &pc)] =
 			    stack[sp - 1];
-			break;
-		case 0x23:			/* global.get */
+			NEXT;
+		OPC(0x23):			/* global.get */
 			stack[sp++] = vm->globals[imm_u32(bytes, &pc)].val;
-			break;
-		case 0x24:			/* global.set */
+			NEXT;
+		OPC(0x24):			/* global.set */
 			vm->globals[imm_u32(bytes, &pc)].val = stack[--sp];
-			break;
+			NEXT;
 
 		/**** memory ****/
 
-		case 0x28:			/* i32.load */
+		OPC(0x28):			/* i32.load */
 			LOADEA(4);
 			stack[sp - 1].u32 = ld32(vm->mem + ea);
-			break;
-		case 0x29:			/* i64.load */
+			NEXT;
+		OPC(0x29):			/* i64.load */
 			LOADEA(8);
 			stack[sp - 1].u64 = ld64(vm->mem + ea);
-			break;
-		case 0x2a: {			/* f32.load */
+			NEXT;
+		OPC(0x2a): {			/* f32.load */
 			uint32_t bits;
 
 			LOADEA(4);
 			bits = ld32(vm->mem + ea);
 			memcpy(&stack[sp - 1].f32, &bits, 4);
-			break;
+			NEXT;
 		}
-		case 0x2b: {			/* f64.load */
+		OPC(0x2b): {			/* f64.load */
 			uint64_t bits;
 
 			LOADEA(8);
 			bits = ld64(vm->mem + ea);
 			memcpy(&stack[sp - 1].f64, &bits, 8);
-			break;
+			NEXT;
 		}
-		case 0x2c:			/* i32.load8_s */
+		OPC(0x2c):			/* i32.load8_s */
 			LOADEA(1);
 			stack[sp - 1].i32 = (int8_t)vm->mem[ea];
-			break;
-		case 0x2d:			/* i32.load8_u */
+			NEXT;
+		OPC(0x2d):			/* i32.load8_u */
 			LOADEA(1);
 			stack[sp - 1].u32 = vm->mem[ea];
-			break;
-		case 0x2e:			/* i32.load16_s */
+			NEXT;
+		OPC(0x2e):			/* i32.load16_s */
 			LOADEA(2);
 			stack[sp - 1].i32 = (int16_t)ld16(vm->mem + ea);
-			break;
-		case 0x2f:			/* i32.load16_u */
+			NEXT;
+		OPC(0x2f):			/* i32.load16_u */
 			LOADEA(2);
 			stack[sp - 1].u32 = ld16(vm->mem + ea);
-			break;
-		case 0x30:			/* i64.load8_s */
+			NEXT;
+		OPC(0x30):			/* i64.load8_s */
 			LOADEA(1);
 			stack[sp - 1].i64 = (int8_t)vm->mem[ea];
-			break;
-		case 0x31:			/* i64.load8_u */
+			NEXT;
+		OPC(0x31):			/* i64.load8_u */
 			LOADEA(1);
 			stack[sp - 1].u64 = vm->mem[ea];
-			break;
-		case 0x32:			/* i64.load16_s */
+			NEXT;
+		OPC(0x32):			/* i64.load16_s */
 			LOADEA(2);
 			stack[sp - 1].i64 = (int16_t)ld16(vm->mem + ea);
-			break;
-		case 0x33:			/* i64.load16_u */
+			NEXT;
+		OPC(0x33):			/* i64.load16_u */
 			LOADEA(2);
 			stack[sp - 1].u64 = ld16(vm->mem + ea);
-			break;
-		case 0x34:			/* i64.load32_s */
+			NEXT;
+		OPC(0x34):			/* i64.load32_s */
 			LOADEA(4);
 			stack[sp - 1].i64 = (int32_t)ld32(vm->mem + ea);
-			break;
-		case 0x35:			/* i64.load32_u */
+			NEXT;
+		OPC(0x35):			/* i64.load32_u */
 			LOADEA(4);
 			stack[sp - 1].u64 = ld32(vm->mem + ea);
-			break;
-		case 0x36:			/* i32.store */
+			NEXT;
+		OPC(0x36):			/* i32.store */
 			STOREEA(4);
 			st32(vm->mem + ea, stack[sp - 1].u32);
 			sp -= 2;
-			break;
-		case 0x37:			/* i64.store */
+			NEXT;
+		OPC(0x37):			/* i64.store */
 			STOREEA(8);
 			st64(vm->mem + ea, stack[sp - 1].u64);
 			sp -= 2;
-			break;
-		case 0x38: {			/* f32.store */
+			NEXT;
+		OPC(0x38): {			/* f32.store */
 			uint32_t bits;
 
 			STOREEA(4);
 			memcpy(&bits, &stack[sp - 1].f32, 4);
 			st32(vm->mem + ea, bits);
 			sp -= 2;
-			break;
+			NEXT;
 		}
-		case 0x39: {			/* f64.store */
+		OPC(0x39): {			/* f64.store */
 			uint64_t bits;
 
 			STOREEA(8);
 			memcpy(&bits, &stack[sp - 1].f64, 8);
 			st64(vm->mem + ea, bits);
 			sp -= 2;
-			break;
+			NEXT;
 		}
-		case 0x3a:			/* i32.store8 */
+		OPC(0x3a):			/* i32.store8 */
 			STOREEA(1);
 			vm->mem[ea] = (uint8_t)stack[sp - 1].u32;
 			sp -= 2;
-			break;
-		case 0x3b:			/* i32.store16 */
+			NEXT;
+		OPC(0x3b):			/* i32.store16 */
 			STOREEA(2);
 			st16(vm->mem + ea, (uint16_t)stack[sp - 1].u32);
 			sp -= 2;
-			break;
-		case 0x3c:			/* i64.store8 */
+			NEXT;
+		OPC(0x3c):			/* i64.store8 */
 			STOREEA(1);
 			vm->mem[ea] = (uint8_t)stack[sp - 1].u64;
 			sp -= 2;
-			break;
-		case 0x3d:			/* i64.store16 */
+			NEXT;
+		OPC(0x3d):			/* i64.store16 */
 			STOREEA(2);
 			st16(vm->mem + ea, (uint16_t)stack[sp - 1].u64);
 			sp -= 2;
-			break;
-		case 0x3e:			/* i64.store32 */
+			NEXT;
+		OPC(0x3e):			/* i64.store32 */
 			STOREEA(4);
 			st32(vm->mem + ea, (uint32_t)stack[sp - 1].u64);
 			sp -= 2;
-			break;
-		case 0x3f:			/* memory.size */
+			NEXT;
+		OPC(0x3f):			/* memory.size */
 			imm_u32(bytes, &pc);	/* memory index */
 			stack[sp++].u32 = vm->pages;
-			break;
-		case 0x40: {			/* memory.grow */
+			NEXT;
+		OPC(0x40): {			/* memory.grow */
 			uint32_t delta = stack[sp - 1].u32;
 
 			imm_u32(bytes, &pc);	/* memory index */
@@ -2203,401 +2305,401 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 				stack[sp - 1].i32 =
 				    (int32_t)(vm->pages - delta);
 			}
-			break;
+			NEXT;
 		}
 
 		/**** constants ****/
 
-		case 0x41:			/* i32.const */
+		OPC(0x41):			/* i32.const */
 			stack[sp++].i32 = (int32_t)imm_sleb(bytes, &pc);
-			break;
-		case 0x42:			/* i64.const */
+			NEXT;
+		OPC(0x42):			/* i64.const */
 			stack[sp++].i64 = imm_sleb(bytes, &pc);
-			break;
-		case 0x43:			/* f32.const */
+			NEXT;
+		OPC(0x43):			/* f32.const */
 			stack[sp++].u32 = ld32(bytes + pc);
 			pc += 4;
-			break;
-		case 0x44:			/* f64.const */
+			NEXT;
+		OPC(0x44):			/* f64.const */
 			stack[sp++].u64 = ld64(bytes + pc);
 			pc += 8;
-			break;
+			NEXT;
 
 		/**** i32 comparison ****/
 
-		case 0x45:			/* i32.eqz */
+		OPC(0x45):			/* i32.eqz */
 			stack[sp - 1].i32 = stack[sp - 1].u32 == 0;
-			break;
-		case 0x46: CMP(u32, ==); break;		/* i32.eq */
-		case 0x47: CMP(u32, !=); break;		/* i32.ne */
-		case 0x48: CMP(i32, <); break;		/* i32.lt_s */
-		case 0x49: CMP(u32, <); break;		/* i32.lt_u */
-		case 0x4a: CMP(i32, >); break;		/* i32.gt_s */
-		case 0x4b: CMP(u32, >); break;		/* i32.gt_u */
-		case 0x4c: CMP(i32, <=); break;		/* i32.le_s */
-		case 0x4d: CMP(u32, <=); break;		/* i32.le_u */
-		case 0x4e: CMP(i32, >=); break;		/* i32.ge_s */
-		case 0x4f: CMP(u32, >=); break;		/* i32.ge_u */
+			NEXT;
+		OPC(0x46): CMP(u32, ==); NEXT;		/* i32.eq */
+		OPC(0x47): CMP(u32, !=); NEXT;		/* i32.ne */
+		OPC(0x48): CMP(i32, <); NEXT;		/* i32.lt_s */
+		OPC(0x49): CMP(u32, <); NEXT;		/* i32.lt_u */
+		OPC(0x4a): CMP(i32, >); NEXT;		/* i32.gt_s */
+		OPC(0x4b): CMP(u32, >); NEXT;		/* i32.gt_u */
+		OPC(0x4c): CMP(i32, <=); NEXT;		/* i32.le_s */
+		OPC(0x4d): CMP(u32, <=); NEXT;		/* i32.le_u */
+		OPC(0x4e): CMP(i32, >=); NEXT;		/* i32.ge_s */
+		OPC(0x4f): CMP(u32, >=); NEXT;		/* i32.ge_u */
 
 		/**** i64 comparison ****/
 
-		case 0x50:			/* i64.eqz */
+		OPC(0x50):			/* i64.eqz */
 			stack[sp - 1].i32 = stack[sp - 1].u64 == 0;
-			break;
-		case 0x51: CMP(u64, ==); break;		/* i64.eq */
-		case 0x52: CMP(u64, !=); break;		/* i64.ne */
-		case 0x53: CMP(i64, <); break;		/* i64.lt_s */
-		case 0x54: CMP(u64, <); break;		/* i64.lt_u */
-		case 0x55: CMP(i64, >); break;		/* i64.gt_s */
-		case 0x56: CMP(u64, >); break;		/* i64.gt_u */
-		case 0x57: CMP(i64, <=); break;		/* i64.le_s */
-		case 0x58: CMP(u64, <=); break;		/* i64.le_u */
-		case 0x59: CMP(i64, >=); break;		/* i64.ge_s */
-		case 0x5a: CMP(u64, >=); break;		/* i64.ge_u */
+			NEXT;
+		OPC(0x51): CMP(u64, ==); NEXT;		/* i64.eq */
+		OPC(0x52): CMP(u64, !=); NEXT;		/* i64.ne */
+		OPC(0x53): CMP(i64, <); NEXT;		/* i64.lt_s */
+		OPC(0x54): CMP(u64, <); NEXT;		/* i64.lt_u */
+		OPC(0x55): CMP(i64, >); NEXT;		/* i64.gt_s */
+		OPC(0x56): CMP(u64, >); NEXT;		/* i64.gt_u */
+		OPC(0x57): CMP(i64, <=); NEXT;		/* i64.le_s */
+		OPC(0x58): CMP(u64, <=); NEXT;		/* i64.le_u */
+		OPC(0x59): CMP(i64, >=); NEXT;		/* i64.ge_s */
+		OPC(0x5a): CMP(u64, >=); NEXT;		/* i64.ge_u */
 
 		/**** float comparison ****/
 
-		case 0x5b: CMP(f32, ==); break;		/* f32.eq */
-		case 0x5c: CMP(f32, !=); break;		/* f32.ne */
-		case 0x5d: CMP(f32, <); break;		/* f32.lt */
-		case 0x5e: CMP(f32, >); break;		/* f32.gt */
-		case 0x5f: CMP(f32, <=); break;		/* f32.le */
-		case 0x60: CMP(f32, >=); break;		/* f32.ge */
-		case 0x61: CMP(f64, ==); break;		/* f64.eq */
-		case 0x62: CMP(f64, !=); break;		/* f64.ne */
-		case 0x63: CMP(f64, <); break;		/* f64.lt */
-		case 0x64: CMP(f64, >); break;		/* f64.gt */
-		case 0x65: CMP(f64, <=); break;		/* f64.le */
-		case 0x66: CMP(f64, >=); break;		/* f64.ge */
+		OPC(0x5b): CMP(f32, ==); NEXT;		/* f32.eq */
+		OPC(0x5c): CMP(f32, !=); NEXT;		/* f32.ne */
+		OPC(0x5d): CMP(f32, <); NEXT;		/* f32.lt */
+		OPC(0x5e): CMP(f32, >); NEXT;		/* f32.gt */
+		OPC(0x5f): CMP(f32, <=); NEXT;		/* f32.le */
+		OPC(0x60): CMP(f32, >=); NEXT;		/* f32.ge */
+		OPC(0x61): CMP(f64, ==); NEXT;		/* f64.eq */
+		OPC(0x62): CMP(f64, !=); NEXT;		/* f64.ne */
+		OPC(0x63): CMP(f64, <); NEXT;		/* f64.lt */
+		OPC(0x64): CMP(f64, >); NEXT;		/* f64.gt */
+		OPC(0x65): CMP(f64, <=); NEXT;		/* f64.le */
+		OPC(0x66): CMP(f64, >=); NEXT;		/* f64.ge */
 
 		/**** i32 arithmetic ****/
 
-		case 0x67:			/* i32.clz */
+		OPC(0x67):			/* i32.clz */
 			stack[sp - 1].u32 = CLZ32(stack[sp - 1].u32);
-			break;
-		case 0x68:			/* i32.ctz */
+			NEXT;
+		OPC(0x68):			/* i32.ctz */
 			stack[sp - 1].u32 = CTZ32(stack[sp - 1].u32);
-			break;
-		case 0x69:			/* i32.popcnt */
+			NEXT;
+		OPC(0x69):			/* i32.popcnt */
 			stack[sp - 1].u32 = POP32(stack[sp - 1].u32);
-			break;
-		case 0x6a: BIN(u32, +); break;		/* i32.add */
-		case 0x6b: BIN(u32, -); break;		/* i32.sub */
-		case 0x6c: BIN(u32, *); break;		/* i32.mul */
-		case 0x6d:			/* i32.div_s */
+			NEXT;
+		OPC(0x6a): BIN(u32, +); NEXT;		/* i32.add */
+		OPC(0x6b): BIN(u32, -); NEXT;		/* i32.sub */
+		OPC(0x6c): BIN(u32, *); NEXT;		/* i32.mul */
+		OPC(0x6d):			/* i32.div_s */
 			sp--;
 			if (stack[sp].i32 == 0) goto trap_div0;
 			if (stack[sp - 1].i32 == INT32_MIN &&
 			    stack[sp].i32 == -1)
 				goto trap_over;
 			stack[sp - 1].i32 /= stack[sp].i32;
-			break;
-		case 0x6e:			/* i32.div_u */
+			NEXT;
+		OPC(0x6e):			/* i32.div_u */
 			sp--;
 			if (stack[sp].u32 == 0) goto trap_div0;
 			stack[sp - 1].u32 /= stack[sp].u32;
-			break;
-		case 0x6f:			/* i32.rem_s */
+			NEXT;
+		OPC(0x6f):			/* i32.rem_s */
 			sp--;
 			if (stack[sp].i32 == 0) goto trap_div0;
 			if (stack[sp].i32 == -1)
 				stack[sp - 1].i32 = 0;
 			else
 				stack[sp - 1].i32 %= stack[sp].i32;
-			break;
-		case 0x70:			/* i32.rem_u */
+			NEXT;
+		OPC(0x70):			/* i32.rem_u */
 			sp--;
 			if (stack[sp].u32 == 0) goto trap_div0;
 			stack[sp - 1].u32 %= stack[sp].u32;
-			break;
-		case 0x71: BIN(u32, &); break;		/* i32.and */
-		case 0x72: BIN(u32, |); break;		/* i32.or */
-		case 0x73: BIN(u32, ^); break;		/* i32.xor */
-		case 0x74:			/* i32.shl */
+			NEXT;
+		OPC(0x71): BIN(u32, &); NEXT;		/* i32.and */
+		OPC(0x72): BIN(u32, |); NEXT;		/* i32.or */
+		OPC(0x73): BIN(u32, ^); NEXT;		/* i32.xor */
+		OPC(0x74):			/* i32.shl */
 			sp--;
 			stack[sp - 1].u32 <<= stack[sp].u32 & 31;
-			break;
-		case 0x75:			/* i32.shr_s */
+			NEXT;
+		OPC(0x75):			/* i32.shr_s */
 			sp--;
 			stack[sp - 1].i32 >>= stack[sp].u32 & 31;
-			break;
-		case 0x76:			/* i32.shr_u */
+			NEXT;
+		OPC(0x76):			/* i32.shr_u */
 			sp--;
 			stack[sp - 1].u32 >>= stack[sp].u32 & 31;
-			break;
-		case 0x77: {			/* i32.rotl */
+			NEXT;
+		OPC(0x77): {			/* i32.rotl */
 			uint32_t k;
 
 			sp--;
 			k = stack[sp].u32 & 31;
 			stack[sp - 1].u32 = (stack[sp - 1].u32 << k) |
 			    (stack[sp - 1].u32 >> ((32 - k) & 31));
-			break;
+			NEXT;
 		}
-		case 0x78: {			/* i32.rotr */
+		OPC(0x78): {			/* i32.rotr */
 			uint32_t k;
 
 			sp--;
 			k = stack[sp].u32 & 31;
 			stack[sp - 1].u32 = (stack[sp - 1].u32 >> k) |
 			    (stack[sp - 1].u32 << ((32 - k) & 31));
-			break;
+			NEXT;
 		}
 
 		/**** i64 arithmetic ****/
 
-		case 0x79:			/* i64.clz */
+		OPC(0x79):			/* i64.clz */
 			stack[sp - 1].u64 = CLZ64(stack[sp - 1].u64);
-			break;
-		case 0x7a:			/* i64.ctz */
+			NEXT;
+		OPC(0x7a):			/* i64.ctz */
 			stack[sp - 1].u64 = CTZ64(stack[sp - 1].u64);
-			break;
-		case 0x7b:			/* i64.popcnt */
+			NEXT;
+		OPC(0x7b):			/* i64.popcnt */
 			stack[sp - 1].u64 = POP64(stack[sp - 1].u64);
-			break;
-		case 0x7c: BIN(u64, +); break;		/* i64.add */
-		case 0x7d: BIN(u64, -); break;		/* i64.sub */
-		case 0x7e: BIN(u64, *); break;		/* i64.mul */
-		case 0x7f:			/* i64.div_s */
+			NEXT;
+		OPC(0x7c): BIN(u64, +); NEXT;		/* i64.add */
+		OPC(0x7d): BIN(u64, -); NEXT;		/* i64.sub */
+		OPC(0x7e): BIN(u64, *); NEXT;		/* i64.mul */
+		OPC(0x7f):			/* i64.div_s */
 			sp--;
 			if (stack[sp].i64 == 0) goto trap_div0;
 			if (stack[sp - 1].i64 == INT64_MIN &&
 			    stack[sp].i64 == -1)
 				goto trap_over;
 			stack[sp - 1].i64 /= stack[sp].i64;
-			break;
-		case 0x80:			/* i64.div_u */
+			NEXT;
+		OPC(0x80):			/* i64.div_u */
 			sp--;
 			if (stack[sp].u64 == 0) goto trap_div0;
 			stack[sp - 1].u64 /= stack[sp].u64;
-			break;
-		case 0x81:			/* i64.rem_s */
+			NEXT;
+		OPC(0x81):			/* i64.rem_s */
 			sp--;
 			if (stack[sp].i64 == 0) goto trap_div0;
 			if (stack[sp].i64 == -1)
 				stack[sp - 1].i64 = 0;
 			else
 				stack[sp - 1].i64 %= stack[sp].i64;
-			break;
-		case 0x82:			/* i64.rem_u */
+			NEXT;
+		OPC(0x82):			/* i64.rem_u */
 			sp--;
 			if (stack[sp].u64 == 0) goto trap_div0;
 			stack[sp - 1].u64 %= stack[sp].u64;
-			break;
-		case 0x83: BIN(u64, &); break;		/* i64.and */
-		case 0x84: BIN(u64, |); break;		/* i64.or */
-		case 0x85: BIN(u64, ^); break;		/* i64.xor */
-		case 0x86:			/* i64.shl */
+			NEXT;
+		OPC(0x83): BIN(u64, &); NEXT;		/* i64.and */
+		OPC(0x84): BIN(u64, |); NEXT;		/* i64.or */
+		OPC(0x85): BIN(u64, ^); NEXT;		/* i64.xor */
+		OPC(0x86):			/* i64.shl */
 			sp--;
 			stack[sp - 1].u64 <<= stack[sp].u64 & 63;
-			break;
-		case 0x87:			/* i64.shr_s */
+			NEXT;
+		OPC(0x87):			/* i64.shr_s */
 			sp--;
 			stack[sp - 1].i64 >>= stack[sp].u64 & 63;
-			break;
-		case 0x88:			/* i64.shr_u */
+			NEXT;
+		OPC(0x88):			/* i64.shr_u */
 			sp--;
 			stack[sp - 1].u64 >>= stack[sp].u64 & 63;
-			break;
-		case 0x89: {			/* i64.rotl */
+			NEXT;
+		OPC(0x89): {			/* i64.rotl */
 			uint32_t k;
 
 			sp--;
 			k = stack[sp].u64 & 63;
 			stack[sp - 1].u64 = (stack[sp - 1].u64 << k) |
 			    (stack[sp - 1].u64 >> ((64 - k) & 63));
-			break;
+			NEXT;
 		}
-		case 0x8a: {			/* i64.rotr */
+		OPC(0x8a): {			/* i64.rotr */
 			uint32_t k;
 
 			sp--;
 			k = stack[sp].u64 & 63;
 			stack[sp - 1].u64 = (stack[sp - 1].u64 >> k) |
 			    (stack[sp - 1].u64 << ((64 - k) & 63));
-			break;
+			NEXT;
 		}
 
 		/**** f32 arithmetic ****/
 
-		case 0x8b:			/* f32.abs */
+		OPC(0x8b):			/* f32.abs */
 			stack[sp - 1].f32 = fabsf(stack[sp - 1].f32);
-			break;
-		case 0x8c:			/* f32.neg */
+			NEXT;
+		OPC(0x8c):			/* f32.neg */
 			stack[sp - 1].f32 = -stack[sp - 1].f32;
-			break;
-		case 0x8d:			/* f32.ceil */
+			NEXT;
+		OPC(0x8d):			/* f32.ceil */
 			stack[sp - 1].f32 = ceilf(stack[sp - 1].f32);
-			break;
-		case 0x8e:			/* f32.floor */
+			NEXT;
+		OPC(0x8e):			/* f32.floor */
 			stack[sp - 1].f32 = floorf(stack[sp - 1].f32);
-			break;
-		case 0x8f:			/* f32.trunc */
+			NEXT;
+		OPC(0x8f):			/* f32.trunc */
 			stack[sp - 1].f32 = truncf(stack[sp - 1].f32);
-			break;
-		case 0x90:			/* f32.nearest */
+			NEXT;
+		OPC(0x90):			/* f32.nearest */
 			stack[sp - 1].f32 = rintf(stack[sp - 1].f32);
-			break;
-		case 0x91:			/* f32.sqrt */
+			NEXT;
+		OPC(0x91):			/* f32.sqrt */
 			stack[sp - 1].f32 = sqrtf(stack[sp - 1].f32);
-			break;
-		case 0x92: BIN(f32, +); break;		/* f32.add */
-		case 0x93: BIN(f32, -); break;		/* f32.sub */
-		case 0x94: BIN(f32, *); break;		/* f32.mul */
-		case 0x95: BIN(f32, /); break;		/* f32.div */
-		case 0x96: CALL2(f32, f32_min); break;	/* f32.min */
-		case 0x97: CALL2(f32, f32_max); break;	/* f32.max */
-		case 0x98: CALL2(f32, copysignf); break; /* f32.copysign */
+			NEXT;
+		OPC(0x92): BIN(f32, +); NEXT;		/* f32.add */
+		OPC(0x93): BIN(f32, -); NEXT;		/* f32.sub */
+		OPC(0x94): BIN(f32, *); NEXT;		/* f32.mul */
+		OPC(0x95): BIN(f32, /); NEXT;		/* f32.div */
+		OPC(0x96): CALL2(f32, f32_min); NEXT;	/* f32.min */
+		OPC(0x97): CALL2(f32, f32_max); NEXT;	/* f32.max */
+		OPC(0x98): CALL2(f32, copysignf); NEXT; /* f32.copysign */
 
 		/**** f64 arithmetic ****/
 
-		case 0x99:			/* f64.abs */
+		OPC(0x99):			/* f64.abs */
 			stack[sp - 1].f64 = fabs(stack[sp - 1].f64);
-			break;
-		case 0x9a:			/* f64.neg */
+			NEXT;
+		OPC(0x9a):			/* f64.neg */
 			stack[sp - 1].f64 = -stack[sp - 1].f64;
-			break;
-		case 0x9b:			/* f64.ceil */
+			NEXT;
+		OPC(0x9b):			/* f64.ceil */
 			stack[sp - 1].f64 = ceil(stack[sp - 1].f64);
-			break;
-		case 0x9c:			/* f64.floor */
+			NEXT;
+		OPC(0x9c):			/* f64.floor */
 			stack[sp - 1].f64 = floor(stack[sp - 1].f64);
-			break;
-		case 0x9d:			/* f64.trunc */
+			NEXT;
+		OPC(0x9d):			/* f64.trunc */
 			stack[sp - 1].f64 = trunc(stack[sp - 1].f64);
-			break;
-		case 0x9e:			/* f64.nearest */
+			NEXT;
+		OPC(0x9e):			/* f64.nearest */
 			stack[sp - 1].f64 = rint(stack[sp - 1].f64);
-			break;
-		case 0x9f:			/* f64.sqrt */
+			NEXT;
+		OPC(0x9f):			/* f64.sqrt */
 			stack[sp - 1].f64 = sqrt(stack[sp - 1].f64);
-			break;
-		case 0xa0: BIN(f64, +); break;		/* f64.add */
-		case 0xa1: BIN(f64, -); break;		/* f64.sub */
-		case 0xa2: BIN(f64, *); break;		/* f64.mul */
-		case 0xa3: BIN(f64, /); break;		/* f64.div */
-		case 0xa4: CALL2(f64, f64_min); break;	/* f64.min */
-		case 0xa5: CALL2(f64, f64_max); break;	/* f64.max */
-		case 0xa6: CALL2(f64, copysign); break;	/* f64.copysign */
+			NEXT;
+		OPC(0xa0): BIN(f64, +); NEXT;		/* f64.add */
+		OPC(0xa1): BIN(f64, -); NEXT;		/* f64.sub */
+		OPC(0xa2): BIN(f64, *); NEXT;		/* f64.mul */
+		OPC(0xa3): BIN(f64, /); NEXT;		/* f64.div */
+		OPC(0xa4): CALL2(f64, f64_min); NEXT;	/* f64.min */
+		OPC(0xa5): CALL2(f64, f64_max); NEXT;	/* f64.max */
+		OPC(0xa6): CALL2(f64, copysign); NEXT;	/* f64.copysign */
 
 		/**** conversions ****/
 
-		case 0xa7:			/* i32.wrap_i64 */
+		OPC(0xa7):			/* i32.wrap_i64 */
 			stack[sp - 1].u32 = (uint32_t)stack[sp - 1].u64;
-			break;
-		case 0xa8:			/* i32.trunc_f32_s */
+			NEXT;
+		OPC(0xa8):			/* i32.trunc_f32_s */
 			vf = stack[sp - 1].f32;
 			if (!(vf >= -2147483648.0f && vf < 2147483648.0f))
 				goto trap_conv;
 			stack[sp - 1].i32 = (int32_t)vf;
-			break;
-		case 0xa9:			/* i32.trunc_f32_u */
+			NEXT;
+		OPC(0xa9):			/* i32.trunc_f32_u */
 			vf = stack[sp - 1].f32;
 			if (!(vf > -1.0f && vf < 4294967296.0f))
 				goto trap_conv;
 			stack[sp - 1].u32 = (uint32_t)vf;
-			break;
-		case 0xaa:			/* i32.trunc_f64_s */
+			NEXT;
+		OPC(0xaa):			/* i32.trunc_f64_s */
 			vd = stack[sp - 1].f64;
 			if (!(vd > -2147483649.0 && vd < 2147483648.0))
 				goto trap_conv;
 			stack[sp - 1].i32 = (int32_t)vd;
-			break;
-		case 0xab:			/* i32.trunc_f64_u */
+			NEXT;
+		OPC(0xab):			/* i32.trunc_f64_u */
 			vd = stack[sp - 1].f64;
 			if (!(vd > -1.0 && vd < 4294967296.0))
 				goto trap_conv;
 			stack[sp - 1].u32 = (uint32_t)vd;
-			break;
-		case 0xac:			/* i64.extend_i32_s */
+			NEXT;
+		OPC(0xac):			/* i64.extend_i32_s */
 			stack[sp - 1].i64 = stack[sp - 1].i32;
-			break;
-		case 0xad:			/* i64.extend_i32_u */
+			NEXT;
+		OPC(0xad):			/* i64.extend_i32_u */
 			stack[sp - 1].u64 = stack[sp - 1].u32;
-			break;
-		case 0xae:			/* i64.trunc_f32_s */
+			NEXT;
+		OPC(0xae):			/* i64.trunc_f32_s */
 			vf = stack[sp - 1].f32;
 			if (!(vf >= -9223372036854775808.0f &&
 			    vf < 9223372036854775808.0f))
 				goto trap_conv;
 			stack[sp - 1].i64 = (int64_t)vf;
-			break;
-		case 0xaf:			/* i64.trunc_f32_u */
+			NEXT;
+		OPC(0xaf):			/* i64.trunc_f32_u */
 			vf = stack[sp - 1].f32;
 			if (!(vf > -1.0f && vf < 18446744073709551616.0f))
 				goto trap_conv;
 			stack[sp - 1].u64 = (uint64_t)vf;
-			break;
-		case 0xb0:			/* i64.trunc_f64_s */
+			NEXT;
+		OPC(0xb0):			/* i64.trunc_f64_s */
 			vd = stack[sp - 1].f64;
 			if (!(vd >= -9223372036854775808.0 &&
 			    vd < 9223372036854775808.0))
 				goto trap_conv;
 			stack[sp - 1].i64 = (int64_t)vd;
-			break;
-		case 0xb1:			/* i64.trunc_f64_u */
+			NEXT;
+		OPC(0xb1):			/* i64.trunc_f64_u */
 			vd = stack[sp - 1].f64;
 			if (!(vd > -1.0 && vd < 18446744073709551616.0))
 				goto trap_conv;
 			stack[sp - 1].u64 = (uint64_t)vd;
-			break;
-		case 0xb2:			/* f32.convert_i32_s */
+			NEXT;
+		OPC(0xb2):			/* f32.convert_i32_s */
 			stack[sp - 1].f32 = (float)stack[sp - 1].i32;
-			break;
-		case 0xb3:			/* f32.convert_i32_u */
+			NEXT;
+		OPC(0xb3):			/* f32.convert_i32_u */
 			stack[sp - 1].f32 = (float)stack[sp - 1].u32;
-			break;
-		case 0xb4:			/* f32.convert_i64_s */
+			NEXT;
+		OPC(0xb4):			/* f32.convert_i64_s */
 			stack[sp - 1].f32 = (float)stack[sp - 1].i64;
-			break;
-		case 0xb5:			/* f32.convert_i64_u */
+			NEXT;
+		OPC(0xb5):			/* f32.convert_i64_u */
 			stack[sp - 1].f32 = (float)stack[sp - 1].u64;
-			break;
-		case 0xb6:			/* f32.demote_f64 */
+			NEXT;
+		OPC(0xb6):			/* f32.demote_f64 */
 			stack[sp - 1].f32 = (float)stack[sp - 1].f64;
-			break;
-		case 0xb7:			/* f64.convert_i32_s */
+			NEXT;
+		OPC(0xb7):			/* f64.convert_i32_s */
 			stack[sp - 1].f64 = stack[sp - 1].i32;
-			break;
-		case 0xb8:			/* f64.convert_i32_u */
+			NEXT;
+		OPC(0xb8):			/* f64.convert_i32_u */
 			stack[sp - 1].f64 = stack[sp - 1].u32;
-			break;
-		case 0xb9:			/* f64.convert_i64_s */
+			NEXT;
+		OPC(0xb9):			/* f64.convert_i64_s */
 			stack[sp - 1].f64 = (double)stack[sp - 1].i64;
-			break;
-		case 0xba:			/* f64.convert_i64_u */
+			NEXT;
+		OPC(0xba):			/* f64.convert_i64_u */
 			stack[sp - 1].f64 = (double)stack[sp - 1].u64;
-			break;
-		case 0xbb:			/* f64.promote_f32 */
+			NEXT;
+		OPC(0xbb):			/* f64.promote_f32 */
 			stack[sp - 1].f64 = stack[sp - 1].f32;
-			break;
-		case 0xbc:			/* i32.reinterpret_f32 */
-		case 0xbd:			/* i64.reinterpret_f64 */
-		case 0xbe:			/* f32.reinterpret_i32 */
-		case 0xbf:			/* f64.reinterpret_i64 */
-			break;			/* the union already aliases */
+			NEXT;
+		OPC(0xbc):			/* i32.reinterpret_f32 */
+		OPC(0xbd):			/* i64.reinterpret_f64 */
+		OPC(0xbe):			/* f32.reinterpret_i32 */
+		OPC(0xbf):			/* f64.reinterpret_i64 */
+			NEXT;			/* the union already aliases */
 
 		/**** sign extension ****/
 
-		case 0xc0:			/* i32.extend8_s */
+		OPC(0xc0):			/* i32.extend8_s */
 			stack[sp - 1].i32 = (int8_t)stack[sp - 1].u32;
-			break;
-		case 0xc1:			/* i32.extend16_s */
+			NEXT;
+		OPC(0xc1):			/* i32.extend16_s */
 			stack[sp - 1].i32 = (int16_t)stack[sp - 1].u32;
-			break;
-		case 0xc2:			/* i64.extend8_s */
+			NEXT;
+		OPC(0xc2):			/* i64.extend8_s */
 			stack[sp - 1].i64 = (int8_t)stack[sp - 1].u64;
-			break;
-		case 0xc3:			/* i64.extend16_s */
+			NEXT;
+		OPC(0xc3):			/* i64.extend16_s */
 			stack[sp - 1].i64 = (int16_t)stack[sp - 1].u64;
-			break;
-		case 0xc4:			/* i64.extend32_s */
+			NEXT;
+		OPC(0xc4):			/* i64.extend32_s */
 			stack[sp - 1].i64 = (int32_t)stack[sp - 1].u64;
-			break;
+			NEXT;
 
 		/**** saturating conversion and bulk memory ****/
 
-		case 0xfc:
+		OPC(0xfc):
 			switch (imm_u32(bytes, &pc)) {
 			case 0x00:		/* i32.trunc_sat_f32_s */
 				vf = stack[sp - 1].f32;
@@ -2704,13 +2806,15 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 				rc = CWASM_EUNSUP;
 				goto fail;
 			}
-			break;
+			NEXT;
 
+#ifndef CWASM_THREADED
 		default:
 			rc = CWASM_EUNSUP;
 			goto fail;
 		}
 		continue;
+#endif
 
 	do_br:
 		if (depth >= cp - fr->cp) goto do_return;
@@ -2719,7 +2823,7 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 		sp = l->sp + l->arity;
 		pc = l->pc;
 		cp -= depth + (l->loop ? 0 : 1);
-		continue;
+		REDISPATCH;
 
 	do_return:
 		n = vm->types[vm->funcs[fr->fidx].type].nresult;
@@ -2732,8 +2836,15 @@ exec_body(struct cwasm *vm, uint32_t fidx)
 			return CWASM_OK;
 		}
 		fr = &frames[fp - 1];
-		continue;
+		REDISPATCH;
+#ifndef CWASM_THREADED
 	}
+#endif
+#ifdef CWASM_THREADED
+	L_bad:
+		rc = CWASM_EUNSUP;
+		goto fail;
+#endif
 
 bad_block:
 	rc = CWASM_EFORMAT;		/* a jump landed off an instruction */

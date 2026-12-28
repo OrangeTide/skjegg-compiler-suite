@@ -276,7 +276,11 @@ type
     the long-integer width would join it. }
   TTarget = record
     PtrBytes: LongInt;   { guest pointer/handle width: 4 (ILP32: rv32/cf/mips/wasm)
-                           or 8 (LP64: x86-64/arm64) }
+                           or 8 (LP64: x86-64/arm64), 2 on the 16-bit TMS9995 }
+    IntBytes: LongInt;   { base integer / natural IR word width: 4 everywhere but
+                           the TMS9995, where it is 2.  When it is below 4, a
+                           32-bit `integer` is lowered through the *64 op family
+                           (a 32-bit register pair), not the base ops. }
     Arch: string;        { the target architecture this binary compiles for:
                            'rv32', 'cf', 'x86-64', 'arm64', 'wasm', baked at build
                            time from a KP_TARGET_* define. A unit is bound to one Arch
@@ -301,8 +305,25 @@ const
   {$IFDEF KP_TARGET_ARM64}
   KpNativePtrBytes = 8;
   {$ELSE}
-  KpNativePtrBytes = 4;
+    {$IFDEF KP_TARGET_TMS9995}
+    KpNativePtrBytes = 2;
+    {$ELSE}
+    KpNativePtrBytes = 4;
+    {$ENDIF}
   {$ENDIF}
+{$ENDIF}
+
+{ The base integer width this compiler binary targets: 4 bytes on every target
+  whose natural ALU is 32-bit or wider (rv32/cf/mips/wasm/x86-64/arm64), 2 bytes
+  on the 16-bit TMS9995. Kobold's `integer` is a 32-bit type on every target (the
+  language spec), so on a 16-bit-base target it cannot ride the natural IR word:
+  it is carried through the *64 op family as a 32-bit register pair (wide_bits 0,
+  the TMS9995 backend's default wide width), exactly as cc carries a C `long`. }
+const
+{$IFDEF KP_TARGET_TMS9995}
+  KpNativeIntBytes = 2;
+{$ELSE}
+  KpNativeIntBytes = 4;
 {$ENDIF}
 
 { ---- Lookup tables ---- }
@@ -3358,6 +3379,9 @@ function BufRank(ty: LongInt): LongInt; forward;
 function IsSingle(ty: LongInt): Boolean; forward;
 function IsInt64(ty: LongInt): Boolean; forward;
 function Wide64(ty: LongInt): Boolean; forward;
+function WideInt(ty: LongInt): Boolean; forward;
+function WideOps(ty: LongInt): Boolean; forward;
+function WideBitsFor(ty: LongInt): LongInt; forward;
 function IsRealType(ty: LongInt): Boolean; forward;
 function IsAggregate(ty: LongInt): Boolean; forward;
 function IsHandle(ty: LongInt): Boolean; forward;
@@ -5052,8 +5076,12 @@ begin
           if ret < 0 then AnalyzeCallOf := tyVoid else AnalyzeCallOf := ret;
         end
         else if (sig >= 0) and (SemTypes[sig].Kind = skProcess) then
-          { resuming a coroutine, k(v); the answer type is not carried in the
-            opaque process type, so the result stays unknown }
+          { resuming a coroutine, k(v); the opaque process type does not carry the
+            answer type, but the resume/yield protocol value is an integer, so the
+            result is `integer`. This width matters on a narrow base, where an
+            untyped (tyErr) result would be marshalled as a 16-bit word rather than
+            the 32-bit pair the runtime transfers. }
+          AnalyzeCallOf := tyInt
         else
           SemErr(callee, '''' + Nodes[callee].Text + ''' is not callable');
       end;
@@ -5117,8 +5145,8 @@ begin
     end
     else if (sig >= 0) and (SemTypes[sig].Kind = skProcess) then
       { resuming a coroutine held in a record field, k(v); as for a process
-        variable, the answer type is not carried in the opaque process type }
-    ;
+        variable, the protocol value is an integer (see above) }
+      AnalyzeCallOf := tyInt;
     { else: an unresolved member (deferred); stay at the error type }
   end;
 end;
@@ -7871,6 +7899,11 @@ type
     Slot, Lab, Nargs: LongInt;      { -1 slot/label sentinel; 0 nargs }
     Sym: string;                    { call target or address symbol, '' if none }
     IsAsm: Boolean;                 { ASM: Args holds the preformatted asm line text }
+    WideBits: LongInt;              { on a *64-family op: the value's real bit width when it
+                                      differs from the target's natural wide width (0 = natural).
+                                      Only meaningful on a sub-32-bit base target (the TMS9995),
+                                      where the *64 family spans a 32-bit integer pair (0) and a
+                                      genuine 8-byte int64/set (64); 0 and ignored everywhere else. }
   end;
 
   TIrFunc = record
@@ -7996,6 +8029,7 @@ function LowerExpr(node: LongInt): LongInt; forward;
 function IsOwnedExpr(node: LongInt): Boolean; forward;
 function AsFloat(node: LongInt): LongInt; forward;
 function AsInt64(node: LongInt): LongInt; forward;
+function AsWide(node: LongInt): LongInt; forward;
 function AsStr(node: LongInt): LongInt; forward;
 function AddrOf(node: LongInt): LongInt; forward;
 function MapSlotAddr(node: LongInt; insert: Boolean): LongInt; forward;
@@ -8174,6 +8208,43 @@ function WideStore(ty: LongInt): Boolean;
   4 bytes, so this reduces to Wide64 and every site keyed on it is byte-identical. }
 begin
   WideStore := Wide64(ty) or (IsPtrSized(ty) and (CurTarget.PtrBytes = 8));
+end;
+
+function WideInt(ty: LongInt): Boolean;
+{ True when a 32-bit integer-class scalar must be carried as a 16-bit register pair
+  through the *64 op family (wide_bits 0, the TMS9995 backend's default wide width)
+  because the target's base word is below 32 bits.  It is a third width class beside
+  the base word and the 64-bit Wide64 value: same 4-byte storage as a base integer,
+  but *64 ops and a 4-byte-pair load/store.  Kobold's `integer` is 32-bit on every
+  target (the language spec), so on a 16-bit-base target (only the TMS9995) it cannot
+  ride the natural IR word.  Covers a genuine 32-bit ordinal (integer, a 32-bit enum
+  or subrange); a sub-word ordinal (byte/word/char/boolean, stored 1-2 bytes) still
+  rides the base word.  Always False when the base is already 32-bit, so every other
+  target keeps the byte-identical base path. }
+begin
+  WideInt := (CurTarget.IntBytes < 4) and IsOrdinalType(ty) and (TypeSize(ty) = 4);
+end;
+
+function WideOps(ty: LongInt): Boolean;
+{ Op selection: a value handled through the *64 opcode family.  On a narrow-base
+  target this folds in a 32-bit `integer` (WideInt, a register pair, wide_bits 0)
+  beside the genuine 64-bit WideStore values.  Storage SIZE is still TypeSize, so a
+  WideInt lives in a 4-byte slot while a WideStore value uses 8; only the opcode and
+  the load/store style change.  On every non-TMS9995 target WideInt is False, so this
+  reduces to WideStore and every site is byte-identical. }
+begin
+  WideOps := WideStore(ty) or WideInt(ty);
+end;
+
+function WideBitsFor(ty: LongInt): LongInt;
+{ The wide_bits a *64-family op carries for a value of this type.  On a sub-32-bit
+  base target (the TMS9995) the *64 family spans two real widths: a 32-bit integer
+  (WideInt, a register pair, 0 = the backend's natural wide width) and a genuine
+  8-byte Wide64 value (an int64 or small set, 64).  Elsewhere the wide family is
+  natively 64-bit, so this is always 0 and the field is ignored. }
+begin
+  if (CurTarget.IntBytes < 4) and Wide64(ty) then WideBitsFor := 64
+  else WideBitsFor := 0;
 end;
 
 { ---- Real-literal to binary64, in integer arithmetic ----
@@ -8814,6 +8885,29 @@ begin
   InsnArgs := s;
 end;
 
+function IsWide64Mnem(const op: string): Boolean;
+{ True for an integer *64-family opcode.  On a sub-32-bit base target such an op
+  defaults to a genuine 8-byte value (wide_bits 64), because most *64 ops kpcom
+  emits there are int64 or set operations; the fewer 32-bit integer (WideInt)
+  sites downgrade their op to 0 after emission.  The three wide-to-wide
+  conversions are omitted: the backend fixes their width from the opcode alone.
+  Never consulted on a 32-bit-or-wider base, where wide_bits stays 0. }
+begin
+  IsWide64Mnem :=
+    (op = 'ADD64') or (op = 'SUB64') or (op = 'MUL64') or
+    (op = 'DIVS64') or (op = 'DIVU64') or (op = 'MODS64') or (op = 'MODU64') or
+    (op = 'AND64') or (op = 'OR64') or (op = 'XOR64') or
+    (op = 'SHL64') or (op = 'SHRS64') or (op = 'SHRU64') or
+    (op = 'NEG64') or (op = 'MOV64') or
+    (op = 'LIC64') or (op = 'LD64') or (op = 'ST64') or
+    (op = 'LDL64') or (op = 'STL64') or
+    (op = 'SEXT64') or (op = 'ZEXT64') or (op = 'TRUNC64') or
+    (op = 'ARG64') or (op = 'RETV64') or (op = 'CALL64') or (op = 'CALLI64') or
+    (op = 'CMP64EQ') or (op = 'CMP64NE') or
+    (op = 'CMP64LTS') or (op = 'CMP64LES') or (op = 'CMP64GTS') or (op = 'CMP64GES') or
+    (op = 'CMP64LTU') or (op = 'CMP64LEU') or (op = 'CMP64GTU') or (op = 'CMP64GEU');
+end;
+
 procedure PushI(const op: string; dst, a, b: LongInt; imm: Int64;
   slot, lab, nargs: LongInt; const sym: string);
 { Append an instruction from structured operands.  Also fills the transitional
@@ -8834,8 +8928,26 @@ begin
   IrFuncs[CurFn].Insns[n].Nargs := nargs;
   IrFuncs[CurFn].Insns[n].Sym := sym;
   IrFuncs[CurFn].Insns[n].IsAsm := False;
+  { On a sub-32-bit base, a *64-family op is a genuine 8-byte value by default; the
+    32-bit integer (WideInt) sites downgrade to 0 with SetLastWide after emitting. }
+  if (CurTarget.IntBytes < 4) and IsWide64Mnem(op) then
+    IrFuncs[CurFn].Insns[n].WideBits := 64
+  else
+    IrFuncs[CurFn].Insns[n].WideBits := 0;
   IrFuncs[CurFn].Insns[n].Args := InsnArgs(dst, a, b, imm, slot, lab, nargs, sym);
   Inc(IrFuncs[CurFn].NInsns);
+end;
+
+procedure SetLastWide(bits: LongInt);
+{ Override wide_bits on the just-emitted instruction.  Used at a 32-bit integer
+  (WideInt) site to downgrade a *64-family op from the sub-32-bit base default of
+  64 to 0 (a register pair), and at a type-directed shared helper to set the exact
+  width.  A no-op on a 32-bit-or-wider base, where PushI never sets 64. }
+var
+  n: LongInt;
+begin
+  n := IrFuncs[CurFn].NInsns;
+  if n > 0 then IrFuncs[CurFn].Insns[n - 1].WideBits := bits;
 end;
 
 procedure PushInsn(const op, args: string);
@@ -8859,6 +8971,7 @@ begin
   IrFuncs[CurFn].Insns[n].Nargs := 0;
   IrFuncs[CurFn].Insns[n].Sym := '';
   IrFuncs[CurFn].Insns[n].IsAsm := (op = 'ASM');
+  IrFuncs[CurFn].Insns[n].WideBits := 0;
   Inc(IrFuncs[CurFn].NInsns);
 end;
 
@@ -9234,7 +9347,10 @@ function EmitLoadScalar(addr, ty: LongInt): LongInt;
   class: a 64-bit value (Int64 or a set word) through LD64, a single through FLS, a
   real through FLD, else a 32-bit LW. }
 begin
-  if WideStore(ty) then EmitLoadScalar := EmitLD64(addr)
+  if WideOps(ty) then begin
+    EmitLoadScalar := EmitLD64(addr);
+    SetLastWide(WideBitsFor(ty));   { 0 for a 32-bit WideInt pair, 64 for an int64/set }
+  end
   else if IsSingle(ty) then EmitLoadScalar := EmitFLS(addr)
   else if IsRealType(ty) then EmitLoadScalar := EmitFLD(addr)
   else if IsSubWordInt(ty) then begin
@@ -9254,7 +9370,10 @@ procedure EmitStoreScalar(addr, val, ty: LongInt);
 { Store scalar val of type ty to a guest address, the mirror of EmitLoadScalar:
   ST64 for a 64-bit value, FSS for a single, FSD for a real, else a 32-bit SW. }
 begin
-  if WideStore(ty) then EmitST64(addr, val)
+  if WideOps(ty) then begin
+    EmitST64(addr, val);
+    SetLastWide(WideBitsFor(ty));   { 0 for a 32-bit WideInt pair, 64 for an int64/set }
+  end
   else if IsSingle(ty) then EmitFSS(addr, val)
   else if IsRealType(ty) then EmitFSD(addr, val)
   else if IsSubWordInt(ty) then begin
@@ -9262,6 +9381,34 @@ begin
     else EmitSizedStore('SH', addr, val);
   end
   else EmitSW(addr, val);
+end;
+
+function EmitIntConst(v: Int64): LongInt;
+{ A Kobold `integer` (32-bit) constant for a runtime-helper argument: a WideInt
+  register pair (wide_bits 0) on a narrow-base target, the natural 32-bit LIC
+  elsewhere.  Use it where a constant must match the width EmitArgInt stages. }
+begin
+  if CurTarget.IntBytes < 4 then begin
+    EmitIntConst := EmitLIC64(v);
+    SetLastWide(0);
+  end
+  else
+    EmitIntConst := EmitLIC(v);
+end;
+
+procedure EmitArgInt(a: LongInt);
+{ Stage a Kobold `integer` argument to a runtime helper.  A Kobold `integer` is
+  32-bit on every target, so on a narrow-base target (the TMS9995) it rides a
+  WideInt register pair and crosses as ARG64 (wide_bits 0), with the C helper
+  taking a 32-bit `long`; elsewhere it is the natural 32-bit ARG.  Keeps a helper's
+  integer argument at full width rather than truncating it to the 16-bit base word. }
+begin
+  if CurTarget.IntBytes < 4 then begin
+    PushI('ARG64', -1, a, -1, 0, -1, -1, 0, '');
+    SetLastWide(0);
+  end
+  else
+    PushI('ARG', -1, a, -1, 0, -1, -1, 0, '');
 end;
 
 procedure EmitArg64(a: LongInt);
@@ -9632,6 +9779,28 @@ begin
   EnsureImportN(name, False, nargs, retCls);
 end;
 
+procedure EnsureFuncII64(const name: string);
+{ Declare a host-function import with an (int, int64) parameter list and no result,
+  for io_write_int64 on a narrow-base target: a stream id and a full 64-bit value
+  (no managed heap there, so an Int64 prints through a direct 64-bit formatter rather
+  than kp_str_from_int64). }
+var
+  n, i: LongInt;
+begin
+  for i := 0 to IrImportCount - 1 do
+    if IrImports[i].Name = name then Exit;
+  n := IrImportCount;
+  SetLength(IrImports, n + 1);
+  IrImports[n].Name := name;
+  IrImports[n].IsHelper := False;
+  IrImports[n].IsType := False;
+  SetLength(IrImports[n].ParamCls, 2);
+  IrImports[n].ParamCls[0] := 'int';
+  IrImports[n].ParamCls[1] := 'int64';
+  IrImports[n].RetCls := 'void';
+  Inc(IrImportCount);
+end;
+
 procedure EnsureIrType(ifaceTy: LongInt);
 { Declare a host handle type and its method vtable once, in interface order.
   Each method's slot is its index; the receiver handle is implicit (argument 0)
@@ -9724,6 +9893,29 @@ begin
   EmitStrCall2 := d;
 end;
 
+
+function EmitStrCallIntResult(const name: string; a, b, nargs: LongInt): LongInt;
+{ Call a one- or two-argument string helper that returns a Kobold `integer`
+  (Length, Pos), not a handle.  A Kobold `integer` is 32-bit on every target, so
+  on a narrow-base target (the TMS9995) the result is a WideInt register pair: the
+  call uses CALL64 (wide_bits 0) and the C helper returns a 32-bit `long`, since a
+  narrow CALL would leave the high word of the pair undefined.  Elsewhere it is a
+  plain 32-bit CALL, byte-identical to EmitStrCall1 / EmitStrCall2. }
+var
+  d: LongInt;
+begin
+  EnsureHelper(name, nargs, 'int');
+  EmitArg(a);
+  if nargs >= 2 then EmitArg(b);
+  d := NewTemp;
+  if CurTarget.IntBytes < 4 then begin
+    PushI('CALL64', d, -1, -1, 0, -1, -1, nargs, name);
+    SetLastWide(0);
+  end
+  else
+    PushI('CALL', d, -1, -1, 0, -1, -1, nargs, name);
+  EmitStrCallIntResult := d;
+end;
 
 function EmitStrCall3(const name: string; a, b, c: LongInt): LongInt;
 { Call a three-argument string runtime helper for an int-class (handle) result. }
@@ -9937,14 +10129,18 @@ begin
       from the constant pool (a single is narrowed only where it is stored) }
     else if IsRealType(Syms[s].TypeId) then
       LoadSym := EmitRealConstBits(Syms[s].Ordinal)
-    else if Wide64(Syms[s].TypeId) then LoadSym := EmitLIC64(Syms[s].Ordinal)
+    else if WideOps(Syms[s].TypeId) then begin
+      LoadSym := EmitLIC64(Syms[s].Ordinal); SetLastWide(WideBitsFor(Syms[s].TypeId));
+    end
     else LoadSym := EmitLIC(Syms[s].Ordinal);
     Exit;
   end;
   if Syms[s].Kind = syFunc then begin
     { the current function's result variable lives in its own slot, as StoreSym writes it }
     ty := SemTypes[Syms[s].TypeId].RetType;
-    if WideStore(ty) then LoadSym := EmitLDL64(CurResultSlot)
+    if WideOps(ty) then begin
+      LoadSym := EmitLDL64(CurResultSlot); SetLastWide(WideBitsFor(ty));
+    end
     else if IsRealType(ty) then LoadSym := EmitFLDL(CurResultSlot)
     else LoadSym := EmitLDL(CurResultSlot);
     Exit;
@@ -9954,7 +10150,9 @@ begin
     addr := VarAddr(s);
     LoadSym := EmitLoadScalar(addr, ty);
   end
-  else if WideStore(ty) then LoadSym := EmitLDL64(Syms[s].Slot)
+  else if WideOps(ty) then begin
+    LoadSym := EmitLDL64(Syms[s].Slot); SetLastWide(WideBitsFor(ty));
+  end
   else if IsSingle(ty) then LoadSym := EmitFLS(EmitADL(Syms[s].Slot))
   else if IsRealType(ty) then LoadSym := EmitFLDL(Syms[s].Slot)
   else LoadSym := EmitLDL(Syms[s].Slot);
@@ -9968,7 +10166,10 @@ begin
   EnsureBinderSlot(s);
   if Syms[s].Kind = syFunc then begin
     if IsRealType(SemTypes[Syms[s].TypeId].RetType) then EmitFSTL(val, CurResultSlot)
-    else if WideStore(SemTypes[Syms[s].TypeId].RetType) then EmitSTL64(val, CurResultSlot)
+    else if WideOps(SemTypes[Syms[s].TypeId].RetType) then begin
+      EmitSTL64(val, CurResultSlot);
+      SetLastWide(WideBitsFor(SemTypes[Syms[s].TypeId].RetType));
+    end
     else EmitSTL(val, CurResultSlot);
     Exit;
   end;
@@ -9977,7 +10178,9 @@ begin
     addr := VarAddr(s);
     EmitStoreScalar(addr, val, ty);
   end
-  else if WideStore(ty) then EmitSTL64(val, Syms[s].Slot)
+  else if WideOps(ty) then begin
+    EmitSTL64(val, Syms[s].Slot); SetLastWide(WideBitsFor(ty));
+  end
   else if IsSingle(ty) then EmitFSS(EmitADL(Syms[s].Slot), val)
   else if IsRealType(ty) then EmitFSTL(val, Syms[s].Slot)
   else EmitSTL(val, Syms[s].Slot);
@@ -10015,7 +10218,9 @@ procedure EmitTypedCall(d, ret: LongInt; const base, sym: string; fp, nargs: Lon
 begin
   if IsSingle(ret) then PushI('F' + base, d, fp, -1, 4, -1, -1, nargs, sym)
   else if IsRealType(ret) then PushI('F' + base, d, fp, -1, 0, -1, -1, nargs, sym)
-  else if WideStore(ret) then PushI(base + '64', d, fp, -1, 0, -1, -1, nargs, sym)
+  else if WideOps(ret) then begin
+    PushI(base + '64', d, fp, -1, 0, -1, -1, nargs, sym); SetLastWide(WideBitsFor(ret));
+  end
   else PushI(base, d, fp, -1, 0, -1, -1, nargs, sym);
 end;
 
@@ -10066,6 +10271,10 @@ begin
     at := AsInt64(argNode);   { sign-extend a 32-bit arg to the Int64 param }
     ak := 2;
   end
+  else if WideInt(effTy) then begin
+    at := AsWide(argNode);   { a 32-bit integer rides the *64 pair path (ARG64) on a narrow base }
+    ak := 6;                 { kind 6: ARG64 as a 32-bit pair (wide_bits 0), not a genuine int64 }
+  end
   else if IsDynArray(effTy) and IsEmptyArrayLit(argNode) then begin
     at := EmitLIC(0);   { the empty [] passes as an empty (nil) array }
     ak := 0;
@@ -10110,6 +10319,7 @@ begin
       1: EmitFArg(argt[i]);
       2: EmitArg64(argt[i]);
       3: EmitFArgSingle(argt[i]);
+      6: begin EmitArg64(argt[i]); SetLastWide(0); end;   { a 32-bit WideInt pair argument }
     else
       EmitArg(argt[i]);
     end;
@@ -10297,6 +10507,7 @@ begin
         1: begin EmitFArg(argt[i]); if fu < 8 then fu := fu + 1; end;
         2: begin EmitArg64(argt[i]); if iu < nint then iu := iu + 1; end;
         3: begin EmitFArgSingle(argt[i]); if fu < 8 then fu := fu + 1; end;
+        6: begin EmitArg64(argt[i]); SetLastWide(0); if iu < nint then iu := iu + 1; end;
       else
         begin EmitArg(argt[i]); if iu < nint then iu := iu + 1; end;
       end;
@@ -10451,8 +10662,11 @@ begin
   elem := SemTypes[arrTy].Base;
   EnsureHelper('kp_arr_setlen', 4, 'int');
   EmitArg(cur);
-  EmitArg(lenv);
-  EmitArg(EmitLIC(TypeSize(elem)));
+  { len and elemsize are Kobold integers (32-bit); pass them at full width so a
+    narrow base keeps all 32 bits.  The handle and the layout address stay plain
+    pointers.  Byte-identical to the all-ARG form on a 32-bit-or-wider base. }
+  EmitArgInt(lenv);
+  EmitArgInt(EmitIntConst(TypeSize(elem)));
   EmitArg(EmitArrLayout(elem));
   newid := NewTemp;
   PushI('CALL', newid, -1, -1, 0, -1, -1, 4, 'kp_arr_setlen');
@@ -10654,12 +10868,15 @@ begin
   if (bname = 'length') and
      (Length(argNodes) = 1) then begin
     cur := LowerExpr(argNodes[0]);
+    { Length returns a Kobold `integer` (32-bit on every target), so it rides the
+      WideInt-aware result path: a register pair on a narrow base, a plain CALL
+      elsewhere. }
     if IsDynArray(Nodes[argNodes[0]].Ty) then
-      LowerBuiltin := EmitStrCall1('kp_arr_len', cur)
+      LowerBuiltin := EmitStrCallIntResult('kp_arr_len', cur, -1, 1)
     else if IsMap(Nodes[argNodes[0]].Ty) then
-      LowerBuiltin := EmitStrCall1('kp_map_len', cur)
+      LowerBuiltin := EmitStrCallIntResult('kp_map_len', cur, -1, 1)
     else
-      LowerBuiltin := EmitStrCall1('kp_str_len', cur);
+      LowerBuiltin := EmitStrCallIntResult('kp_str_len', cur, -1, 1);
     ReleaseIfOwned(argNodes[0], cur);
     Exit;
   end;
@@ -10830,7 +11047,8 @@ begin
      (Length(argNodes) = 2) then begin
     cur := LowerExpr(argNodes[0]);
     delta := LowerExpr(argNodes[1]);
-    LowerBuiltin := EmitStrCall2('kp_str_pos', cur, delta);
+    { Pos returns a Kobold `integer` (32-bit), so the WideInt-aware result path. }
+    LowerBuiltin := EmitStrCallIntResult('kp_str_pos', cur, delta, 2);
     ReleaseIfOwned(argNodes[0], cur);
     ReleaseIfOwned(argNodes[1], delta);
     Exit;
@@ -10841,7 +11059,15 @@ begin
     cur := LowerExpr(argNodes[0]);
     delta := LowerExpr(argNodes[1]);
     av := LowerExpr(argNodes[2]);
-    LowerBuiltin := EmitStrCall3('kp_str_copy', cur, delta, av);
+    { index and count are Kobold integers (32-bit); pass them at full width so a
+      narrow-base target keeps all 32 bits, while the handle stays a plain pointer.
+      Byte-identical to EmitStrCall3 on a 32-bit-or-wider base. }
+    EnsureHelper('kp_str_copy', 3, 'int');
+    EmitArg(cur);
+    EmitArgInt(delta);
+    EmitArgInt(av);
+    LowerBuiltin := NewTemp;
+    PushI('CALL', LowerBuiltin, -1, -1, 0, -1, -1, 3, 'kp_str_copy');
     ReleaseIfOwned(argNodes[0], cur);
     Exit;
   end;
@@ -11047,6 +11273,17 @@ begin
         EmitArg(strm); EmitFArg(av);
         PushI('CALL', -1, -1, -1, 0, -1, -1, 2, 'io_write_real');
       end
+      else if IsInt64(aTy) and (CurTarget.IntBytes < 4) then begin
+        { narrow base (the TMS9995): no managed heap, so format and write the full
+          64-bit value directly through io_write_int64 (the io_write_int shape widened
+          to 64 bits), rather than allocating a string through kp_str_from_int64.
+          Lower the value first: a nested call in the argument must not run after the
+          stream id is already staged, or its own arguments stack on top of it. }
+        av := AsInt64(arg);
+        EnsureFuncII64('io_write_int64');
+        EmitArg(strm); EmitArg64(av);
+        PushI('CALL', -1, -1, -1, 0, -1, -1, 2, 'io_write_int64');
+      end
       else if IsInt64(aTy) then begin
         { format the full 64-bit value as a string and write that; io_write_int is
           32-bit and would truncate a large Int64 }
@@ -11058,6 +11295,15 @@ begin
         EmitArg(strm); EmitArg(av);
         PushI('CALL', -1, -1, -1, 0, -1, -1, 2, 'io_write_str');
         EmitRelease(av);   { the formatted string temporary is not kept }
+      end
+      else if WideInt(aTy) then begin
+        { a 32-bit integer on a narrow-base target rides the *64 pair, so stage it as
+          ARG64; io_write_int takes (int fd, long value) there (the fd stays a 16-bit
+          word) }
+        av := AsWide(arg);
+        EnsureFunc('io_write_int', 2, 'void');
+        EmitArg(strm); EmitArg64(av); SetLastWide(0);   { a 32-bit pair value, not an int64 }
+        PushI('CALL', -1, -1, -1, 0, -1, -1, 2, 'io_write_int');
       end
       else begin
         av := LowerExpr(arg);
@@ -11576,6 +11822,23 @@ begin
     bits; ILP32 keeps the single 32-bit ARG, which matches both the hosted (narrowed)
     and the freestanding i32 value ABIs byte for byte. vkind: 0 = ARG, 1 = ARG ptr,
     2 = ARG64. }
+  if CurTarget.IntBytes < 4 then begin
+    { narrow base (the TMS9995): the coroutine-protocol value is a 32-bit Kobold
+      integer, so cross it as a WideInt register pair (ARG64) and read the value
+      the next resume passes back as a pair (CALL64).  A plain ARG/CALL would
+      marshal only the low word. }
+    if Nodes[node].A >= 0 then v := AsWide(Nodes[node].A)
+    else begin v := EmitLIC64(0); SetLastWide(0); end;
+    EnsureHelper('kp_co_yield', 1, 'int');
+    EmitArg64(v);
+    SetLastWide(0);
+    d := NewTemp;
+    PushI('CALL64', d, -1, -1, 0, -1, -1, 1, 'kp_co_yield');
+    SetLastWide(0);
+    EmitCancelCheck;
+    LowerYield := d;
+    Exit;
+  end;
   vkind := 0;
   if Nodes[node].A >= 0 then begin
     vty := Nodes[Nodes[node].A].Ty;
@@ -11603,6 +11866,22 @@ var
   kv, v, d, vty, vkind: LongInt;
 begin
   kv := LowerExpr(callee);
+  if CurTarget.IntBytes < 4 then begin
+    { narrow base (the TMS9995): the handle crosses as a pointer-wide word and the
+      resume/yield value as a WideInt register pair (ARG64), with the yielded result
+      read as a pair (CALL64), the same full-width crossing strings and maps use. }
+    if Length(argNodes) >= 1 then v := AsWide(argNodes[0])
+    else begin v := EmitLIC64(0); SetLastWide(0); end;
+    EnsureHelper('kp_co_resume', 2, 'int');
+    EmitArgPtr(kv);
+    EmitArg64(v);
+    SetLastWide(0);
+    d := NewTemp;
+    PushI('CALL64', d, -1, -1, 0, -1, -1, 2, 'kp_co_resume');
+    SetLastWide(0);
+    LowerResume := d;
+    Exit;
+  end;
   { Lower the resume value up front (unchanged instruction order), then pass it as one
     coroutine-protocol word.  On LP64 the hosted kp_co_resume takes a full int64_t, so
     a handle crosses pointer-wide and an ordinal/Int64 is widened to 64 bits; ILP32
@@ -11795,6 +12074,19 @@ begin
     Int64Operands := IsInt64(Nodes[node].Ty);
 end;
 
+function WideIntOperands(node: LongInt): Boolean;
+{ True when a 32-bit integer binary operation must run through the *64 family because
+  the target base word is narrow (the TMS9995): an arithmetic result that is WideInt,
+  or a comparison with a WideInt operand.  Mirrors Int64Operands; always False when
+  the base is already 32-bit. }
+begin
+  if IsCmp(Nodes[node].Op) then
+    WideIntOperands := WideInt(Nodes[Nodes[node].A].Ty) or
+                       WideInt(Nodes[Nodes[node].B].Ty)
+  else
+    WideIntOperands := WideInt(Nodes[node].Ty);
+end;
+
 function LowerFloatBinary(node: LongInt): LongInt;
 { Lower an arithmetic or comparison whose operand(s) are real. Operands are
   coerced to float; comparisons yield a 0/1 boolean directly. }
@@ -11961,6 +12253,10 @@ begin
   case Nodes[node].Kind of
     nkIntLit:
       if IsInt64(Nodes[node].Ty) then LowerExpr := EmitLIC64(Nodes[node].IntVal)
+      else if WideInt(Nodes[node].Ty) then begin
+        LowerExpr := EmitLIC64(Nodes[node].IntVal);
+        SetLastWide(0);   { a 32-bit integer pair, not a genuine int64 }
+      end
       else LowerExpr := EmitLIC(Nodes[node].IntVal);
     nkRealLit: LowerExpr := EmitRealConst(Nodes[node].Text);
     nkLabelAddr:
@@ -12059,6 +12355,12 @@ begin
             LowerExpr := EmitUn('FNEG', AsFloat(Nodes[node].A))
           else if IsInt64(Nodes[node].Ty) then
             LowerExpr := EmitUn('NEG64', AsInt64(Nodes[node].A))
+          else if WideInt(Nodes[node].Ty) then begin
+            { a 32-bit integer on a narrow base rides the *64 pair (wide_bits 0) }
+            r := EmitUn('NEG64', AsWide(Nodes[node].A));
+            SetLastWide(0);
+            LowerExpr := r;
+          end
           else
             LowerExpr := EmitUn('NEG', LowerExpr(Nodes[node].A));
         tkNot:
@@ -12068,6 +12370,11 @@ begin
           end
           else if IsInt64(Nodes[node].Ty) then
             LowerExpr := EmitUn('NOT', AsInt64(Nodes[node].A))
+          else if WideInt(Nodes[node].Ty) then begin
+            r := EmitUn('NOT', AsWide(Nodes[node].A));
+            SetLastWide(0);
+            LowerExpr := r;
+          end
           else LowerExpr := EmitUn('NOT', LowerExpr(Nodes[node].A));
       else
         LowerExpr := LowerExpr(Nodes[node].A);
@@ -12118,6 +12425,19 @@ begin
         if nm = '' then LowerExpr := EmitLIC(0)
         else LowerExpr := EmitBin(nm, AsInt64(Nodes[node].A), AsInt64(Nodes[node].B));
       end
+      else if WideIntOperands(node) then begin
+        { a 32-bit integer operation on a narrow-base target (the TMS9995): the *64
+          family carries it as a register pair (wide_bits 0).  Operands are widened to
+          the pair by AsWide.  Overflow trapping (Q+) is not yet wired here, so a checked
+          add is not trapped; the default is Q- (off). }
+        nm := BinOpName64(Nodes[node].Op);
+        if nm = '' then LowerExpr := EmitLIC(0)
+        else begin
+          r := EmitBin(nm, AsWide(Nodes[node].A), AsWide(Nodes[node].B));
+          SetLastWide(0);   { a 32-bit integer pair result (or pair-operand compare), not an int64 }
+          LowerExpr := r;
+        end;
+      end
       else begin
         nm := BinOpName(Nodes[node].Op);
         { A checked (Q+) add, subtract, or multiply uses the overflow-trapping
@@ -12160,15 +12480,38 @@ begin
 end;
 
 function AsInt64(node: LongInt): LongInt;
-{ Lower node and, if its value is a 32-bit integer, sign-extend it to a full 64-bit
-  Int64. A value already 64-bit passes through; the widening keeps the upper half clean
-  so a store or a *64 op sees the whole value. }
+{ Lower node and, if its value is not already a full 64-bit Int64, sign-extend it to
+  one.  A value already 64-bit passes through.  On a narrow-base target (the TMS9995)
+  the *64 family also carries a 32-bit `integer` as a register pair (WideInt), which
+  is wider than the base word: widening that to 64 bits is a wide-to-wide SEXTW64
+  (pair -> four words), not the narrow SEXT64.  A genuine narrow value (a char or
+  16-bit ordinal) uses SEXT64 (marked 64-bit by the PushI default).  On a 32-bit-or-
+  wider base WideInt is always False, so this is the usual single SEXT64. }
 var
   t: LongInt;
 begin
   t := LowerExpr(node);
-  if not IsInt64(Nodes[node].Ty) then t := EmitUn('SEXT64', t);
-  AsInt64 := t;
+  if IsInt64(Nodes[node].Ty) then AsInt64 := t
+  else if WideInt(Nodes[node].Ty) then AsInt64 := EmitUn('SEXTW64', t)
+  else AsInt64 := EmitUn('SEXT64', t);
+end;
+
+function AsWide(node: LongInt): LongInt;
+{ Lower node as a value in the *64 register pair (the WideInt representation on a
+  narrow-base target).  A value already carried wide (WideInt or Int64) passes through;
+  a narrow base value (a char or sub-word ordinal) is sign-extended from the 16-bit base
+  word to the pair with SEXT64, which stays a 32-bit pair (wide_bits 0).  Used only when
+  WideIntOperands/args route a 32-bit integer through the *64 family; on a 32-bit-base
+  target WideInt is False and this is not reached. }
+var
+  t: LongInt;
+begin
+  t := LowerExpr(node);
+  if WideInt(Nodes[node].Ty) or IsInt64(Nodes[node].Ty) then AsWide := t
+  else begin
+    AsWide := EmitUn('SEXT64', t);
+    SetLastWide(0);   { a 32-bit pair, not a genuine int64 }
+  end;
 end;
 
 function AsStr(node: LongInt): LongInt;
@@ -12241,15 +12584,34 @@ function DynElemAddr(node: LongInt; var baseHandle: LongInt): LongInt;
   through baseHandle so a caller that read from an owned array temporary can release it after
   the load; a dynamic array is one-dimensional (nest for more), so there is a single index. }
 var
-  handle, idx, lenv, lBad, lOk, cmp, base, elemSize, arrTy: LongInt;
+  handle, idx, lenv, lBad, lOk, cmp, base, elemSize, arrTy, lm1, nidx: LongInt;
 begin
   arrTy := Nodes[Nodes[node].A].Ty;
   handle := LowerExpr(Nodes[node].A);
   baseHandle := handle;
   idx := LowerExpr(Nodes[node].Kids[0]);
-  lenv := EmitStrCall1('kp_arr_len', handle);
   lBad := NewLabel;
   lOk := NewLabel;
+  if CurTarget.IntBytes < 4 then begin
+    { Narrow base (the TMS9995): the index is a 32-bit WideInt pair, so the bounds
+      compares are WideInt-pair compares against the WideInt length; the index is
+      then narrowed to the 16-bit base word for the address arithmetic, since an
+      in-range index fits the address space.  TRUNC64 of a pair takes its low word. }
+    lenv := EmitStrCallIntResult('kp_arr_len', handle, -1, 1);
+    cmp := EmitBin('CMP64LTS', idx, EmitIntConst(0)); SetLastWide(0);
+    EmitBNZ(cmp, lBad);
+    lm1 := EmitBin('SUB64', lenv, EmitIntConst(1)); SetLastWide(0);
+    cmp := EmitBin('CMP64GTS', idx, lm1); SetLastWide(0);
+    EmitBNZ(cmp, lBad);
+    EmitIndexTrap(lBad, lOk);
+    base := EmitStrCall1('kp_arr_base', handle);
+    nidx := EmitUn('TRUNC64', idx); SetLastWide(0);   { pair -> base word }
+    elemSize := TypeSize(SemTypes[arrTy].Base);
+    if elemSize <> 1 then nidx := EmitBin('MUL', nidx, EmitLIC(elemSize));
+    DynElemAddr := AddrAdd(base, nidx);
+    Exit;
+  end;
+  lenv := EmitStrCall1('kp_arr_len', handle);
   cmp := EmitBin('CMPLTS', idx, EmitLIC(0));
   EmitBNZ(cmp, lBad);
   cmp := EmitBin('CMPGTS', idx, EmitBin('SUB', lenv, EmitLIC(1)));
@@ -13169,6 +13531,15 @@ begin
   end;
   if IsRealType(tt) then v := AsFloat(Nodes[node].B)   { widen an integer RHS }
   else if IsInt64(tt) then v := AsInt64(Nodes[node].B) { sign-extend a 32-bit RHS }
+  { Narrowing an Int64 RHS to a narrower integer target.  On a 32-bit-or-wider base
+    the destination store truncates the value implicitly, so nothing is emitted; on a
+    narrow base (the TMS9995) the Int64 is a distinct four-word value that must be
+    narrowed explicitly: to the 32-bit register pair of a WideInt `integer` with the
+    wide-to-wide TRUNCW64, or to the base word of a smaller ordinal with TRUNC64. }
+  else if (CurTarget.IntBytes < 4) and WideInt(tt) and IsInt64(Nodes[Nodes[node].B].Ty) then
+    v := EmitUn('TRUNCW64', LowerExpr(Nodes[node].B))
+  else if (CurTarget.IntBytes < 4) and IsOrdinalType(tt) and IsInt64(Nodes[Nodes[node].B].Ty) then
+    v := EmitUn('TRUNC64', LowerExpr(Nodes[node].B))
   else v := LowerExpr(Nodes[node].B);
   if Nodes[target].Kind = nkIdent then begin
     s := Nodes[target].Sym;
@@ -13265,23 +13636,35 @@ procedure LowerFor(node: LongInt);
 var
   s, startv, limit, limSlot, lTop, lCont, lEnd: LongInt;
   iv, lim, c, nextv, one: LongInt;
-  down: Boolean;
+  down, w: Boolean;
 begin
   s := Nodes[node].Sym;
   down := Nodes[node].Flag = 1;
+  { a 32-bit integer counter rides the *64 pair on a narrow-base target (the TMS9995),
+    so the limit slot, the bound compare, and the step all use the wide opcodes there }
+  w := (s >= 0) and WideInt(Syms[s].TypeId);
   startv := LowerExpr(Nodes[node].A);
   if s >= 0 then StoreSym(s, startv);
   limit := LowerExpr(Nodes[node].B);
   limSlot := NewSlot(4);
-  EmitSTL(limit, limSlot);
+  { the WideInt limit is a 32-bit pair, so each *64 op below carries wide_bits 0 }
+  if w then begin EmitSTL64(limit, limSlot); SetLastWide(0); end
+  else EmitSTL(limit, limSlot);
   lTop := NewLabel;
   lCont := NewLabel;
   lEnd := NewLabel;
   EmitLabel(lTop);
   if s >= 0 then iv := LoadSym(s) else iv := EmitLIC(0);
-  lim := EmitLDL(limSlot);
-  if down then c := EmitBin('CMPGES', iv, lim)
-  else c := EmitBin('CMPLES', iv, lim);
+  if w then begin lim := EmitLDL64(limSlot); SetLastWide(0); end
+  else lim := EmitLDL(limSlot);
+  if down then begin
+    if w then begin c := EmitBin('CMP64GES', iv, lim); SetLastWide(0); end
+    else c := EmitBin('CMPGES', iv, lim);
+  end
+  else begin
+    if w then begin c := EmitBin('CMP64LES', iv, lim); SetLastWide(0); end
+    else c := EmitBin('CMPLES', iv, lim);
+  end;
   EmitBZ(c, lEnd);
   PushLoop(lCont, lEnd);
   LowerStmt(Nodes[node].C);
@@ -13289,9 +13672,15 @@ begin
   EmitLabel(lCont);
   if s >= 0 then begin
     nextv := LoadSym(s);
-    one := EmitLIC(1);
-    if down then nextv := EmitBin('SUB', nextv, one)
-    else nextv := EmitBin('ADD', nextv, one);
+    if w then begin one := EmitLIC64(1); SetLastWide(0); end else one := EmitLIC(1);
+    if down then begin
+      if w then begin nextv := EmitBin('SUB64', nextv, one); SetLastWide(0); end
+      else nextv := EmitBin('SUB', nextv, one);
+    end
+    else begin
+      if w then begin nextv := EmitBin('ADD64', nextv, one); SetLastWide(0); end
+      else nextv := EmitBin('ADD', nextv, one);
+    end;
     StoreSym(s, nextv);
   end;
   EmitJmp(lTop);
@@ -13678,7 +14067,7 @@ var
   isFunc, realRet, wideRet, byref, failRet, failWide, cdeclCallee, regStructParam,
     retRegStruct: Boolean;
   s, i, j, k, prm, sym, sl, block, comp, pty, retTy, z, rsym, savedFunc, failPtrSlot: LongInt;
-  savedLabelBase, neb, stride, aggBytes: LongInt;
+  savedLabelBase, neb, stride, aggBytes, rv: LongInt;
   cls: TAbiCls;
   fname: string;
   hslots, hoffs: TIntArray;
@@ -13699,7 +14088,8 @@ begin
   if isFunc then CurFuncSym := s else CurFuncSym := -1;
   retTy := SemTypes[Syms[s].TypeId].RetType;
   realRet := IsRealType(retTy);
-  wideRet := WideStore(retTy);   { a 64-bit result: a small set, an Int64, or an LP64 handle }
+  wideRet := WideOps(retTy);   { a result that rides the *64 return path: a small set, an
+                                 Int64, an LP64 handle, or (narrow-base target) a 32-bit integer }
   { a failable function returns a real, 64-bit, or aggregate result through a hidden caller
     buffer (sret); a non-aggregate wide result additionally keeps a local value slot that is
     stored through the hidden pointer at the single return site (FailWideResult) }
@@ -13897,7 +14287,10 @@ begin
   else if isFunc then
     if CurRetRegStruct then EmitRetvAgg(EmitADL(CurResultSlot))
     else if realRet then EmitFRetv(EmitFLDL(CurResultSlot), IsSingle(retTy))
-    else if wideRet then EmitRetv64(EmitLDL64(CurResultSlot))
+    else if wideRet then begin
+      rv := EmitLDL64(CurResultSlot); SetLastWide(WideBitsFor(retTy));
+      EmitRetv64(rv); SetLastWide(WideBitsFor(retTy));
+    end
     else EmitRetv(EmitLDL(CurResultSlot))
   else EmitRet;
   CurCancelLabel := -1;
@@ -14931,6 +15324,7 @@ procedure kpbp_paramfw(fw: LongInt); cdecl; external;
 procedure kpbp_paramagg(idx, neb, c0, c1, c2, c3: LongInt); cdecl; external;
 procedure kpbp_retagg(neb, c0, c1, c2, c3: LongInt); cdecl; external;
 procedure kpbp_insn(const mnem: string; dst, a, b: LongInt; imm: Int64; slot, lab, nargs: LongInt; const sym: string); cdecl; external;
+procedure kpbp_insn_wide(bits: LongInt); cdecl; external;
 function kpbp_asm(const args: string): LongInt; cdecl; external;
 procedure kpbp_func_end; cdecl; external;
 
@@ -15022,12 +15416,17 @@ begin
       if IrFuncs[fi].Insns[j].IsAsm then begin
         if kpbp_asm(IrFuncs[fi].Insns[j].Args) <> 0 then Inc(ErrCount);
       end
-      else
+      else begin
         kpbp_insn(IrFuncs[fi].Insns[j].Op, IrFuncs[fi].Insns[j].Dst,
           IrFuncs[fi].Insns[j].Ar, IrFuncs[fi].Insns[j].Br,
           IrFuncs[fi].Insns[j].Imm, IrFuncs[fi].Insns[j].Slot,
           IrFuncs[fi].Insns[j].Lab, IrFuncs[fi].Insns[j].Nargs,
           IrFuncs[fi].Insns[j].Sym);
+        { carry the wide width for a *64-family op whose value is not the target's
+          natural wide width (a TMS9995 int64/set); 0 everywhere else, so skipped }
+        if IrFuncs[fi].Insns[j].WideBits <> 0 then
+          kpbp_insn_wide(IrFuncs[fi].Insns[j].WideBits);
+      end;
     end;
     kpbp_func_end;
   end;
@@ -15153,6 +15552,7 @@ procedure InitTarget;
   compile-time native width (KpNativePtrBytes); there is no runtime choice. }
 begin
   CurTarget.PtrBytes := KpNativePtrBytes;
+  CurTarget.IntBytes := KpNativeIntBytes;
   { The target architecture, baked at build time the way the width is. One
     compiler per target (Plan 9 style): a KP_TARGET_* define selects it, so the
     module stamps a Target-bound `.target <arch>` tag. Left empty when no define
@@ -15164,6 +15564,7 @@ begin
   {$IFDEF KP_TARGET_X64}   CurTarget.Arch := 'x86-64'; {$ENDIF}
   {$IFDEF KP_TARGET_ARM64} CurTarget.Arch := 'arm64';  {$ENDIF}
   {$IFDEF KP_TARGET_WASM}  CurTarget.Arch := 'wasm';   {$ENDIF}
+  {$IFDEF KP_TARGET_TMS9995} CurTarget.Arch := 'tms9995'; {$ENDIF}
 end;
 
 function CompileModule(const srcName, srcText: string): LongInt; export;

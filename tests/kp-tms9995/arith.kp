@@ -1,0 +1,14 @@
+program arith;
+{ 32-bit integer range: these values overflow a 16-bit int, so a correct run
+  proves `integer` is a genuine 32-bit value on the 16-bit TMS9995. }
+var a, b, c: integer;
+begin
+  a := 100000;
+  b := 40000;
+  c := a + b;
+  WriteLn('sum = ', c);
+  WriteLn('mul = ', b * 3);
+  WriteLn('neg = ', 0 - c);
+  WriteLn('div = ', c div 7);
+  WriteLn('mod = ', c mod 7);
+end.

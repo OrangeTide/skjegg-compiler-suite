@@ -72,10 +72,21 @@ main(int argc, char **argv)
     cpp_define(pp, "__skj_m68k__", "1");
 #elif defined(CC_RISCV)
     cpp_define(pp, "__skj_riscv__", "1");
+#elif defined(CC_RISCV64)
+    cpp_define(pp, "__skj_riscv__", "1");
+    cpp_define(pp, "__skj_riscv64__", "1");
+#elif defined(CC_ARM32)
+    cpp_define(pp, "__skj_arm__", "1");
+    cpp_define(pp, "__skj_arm32__", "1");
+#ifdef A32_DEFAULT_THUMB
+    cpp_define(pp, "__skj_thumb__", "1");
+#endif
 #elif defined(CC_MIPS)
     cpp_define(pp, "__skj_mips__", "1");
 #elif defined(CC_ARM64)
     cpp_define(pp, "__skj_arm64__", "1");
+#elif defined(CC_TMS9995)
+    cpp_define(pp, "__skj_tms9995__", "1");
 #elif defined(X86_BITS) && X86_BITS == 64
     cpp_define(pp, "__skj_x86_64__", "1");
 #elif defined(CC_WASM)
@@ -90,6 +101,9 @@ main(int argc, char **argv)
     inpath = NULL;
     outpath = NULL;
     preprocess_only = 0;
+#ifdef A32_DEFAULT_THUMB
+    target_thumb = 1;           /* skj-cc-thumb2: Thumb-2 unless -marm */
+#endif
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc) {
             outpath = argv[++i];
@@ -123,6 +137,10 @@ main(int argc, char **argv)
             cc_debug = 1;
         } else if (strcmp(argv[i], "-ffunction-sections") == 0) {
             target_function_sections = 1;
+        } else if (strcmp(argv[i], "-mthumb") == 0) {
+            target_thumb = 1;
+        } else if (strcmp(argv[i], "-marm") == 0) {
+            target_thumb = 0;
         } else if (argv[i][0] == '-') {
             /* ignore unknown options silently */
         } else {

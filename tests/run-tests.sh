@@ -45,7 +45,10 @@ for bin in "$ROOT"/"$BUILDDIR"/*; do
     if [ -f "$input_file" ]; then
         $QEMU "$bin" <"$input_file" >"$ROOT/$BUILDDIR/$name.out" 2>&1
     else
-        $QEMU "$bin" >"$ROOT/$BUILDDIR/$name.out" 2>&1
+        # No input fixture: feed EOF so a guest that reads stdin (e.g.
+        # coop_echo, driven for real by run-coop-read.sh) returns at once
+        # instead of blocking on the runner's inherited stdin.
+        $QEMU "$bin" </dev/null >"$ROOT/$BUILDDIR/$name.out" 2>&1
     fi
     rc=$?
     set -e

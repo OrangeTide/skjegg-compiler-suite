@@ -246,6 +246,18 @@ enum ir_op {
        same code); the stack backends keep using an explicit exit call.
        Appended last so existing opcode numbers are undisturbed. */
     IR_TRAP,
+
+    /* Wide-to-wide integer conversions, for a target whose wide (*64) family
+       spans two real widths: on the TMS9995 a `long` is a 32-bit register pair
+       and a `long long` is a 64-bit four-word value, both in the *64 family.
+       SEXTW64 / ZEXTW64 widen a 32-bit-wide value to 64-bit-wide (sign / zero);
+       TRUNCW64 narrows a 64-bit-wide value to its low 32 bits.  All three are a
+       wide (i64) def.  cc emits them only when CC_WIDE_NATURAL_BITS < 64 (the
+       TMS9995), so on every other target they never appear and no backend but
+       the TMS9995 one need handle them.  The ordinary int<->wide conversions
+       (IR_SEXT64 / IR_ZEXT64 / IR_TRUNC64) carry their wide side's real width in
+       wide_bits instead.  Appended last so existing opcode numbers stay put. */
+    IR_SEXTW64, IR_ZEXTW64, IR_TRUNCW64,
 };
 
 /****************************************************************
@@ -312,6 +324,16 @@ struct ir_insn {
                            hidden pointer argument); the stack-ABI backends place
                            unnamed arguments by the per-ARG vararg flag and ignore
                            it. */
+    int wide_bits;      /* on a wide (*64-family) op: the value's real bit width,
+                           64 or 32, when it differs from the target's natural
+                           wide width; 0 means "the target's natural wide width".
+                           Every target but the TMS9995 has a 64-bit wide family,
+                           so there 0 and 64 coincide and this is always 0 (every
+                           existing backend ignores the field).  On the TMS9995
+                           the *64 family is a 32-bit register pair (a C `long`),
+                           so cc stamps 64 here for a 64-bit `long long` and the
+                           TMS9995 backend reads it to pick four-word code over
+                           two-word code.  See cc_i64_bits() in cc/lower.c. */
     int call_void;      /* on an IR_CALL/IR_CALLI: the callee returns void, so the
                            call pushes no result.  WASM needs this because its call
                            must match the callee's exact signature: a value return
@@ -382,6 +404,9 @@ struct ir_func {
     int nspills;
     int nfspills;
     int ni64spills;
+    int ni64_64spills;  /* TMS9995 only: spill cells for 64-bit long long temps
+                           (eight bytes each), kept apart from the 32-bit wide
+                           (long) pair spills in ni64spills.  Zero elsewhere. */
     int *temp_reg;
     int *temp_spill;
     struct ir_insn *head;
@@ -462,6 +487,13 @@ struct ir_insn *ir_loc(struct ir_func *fn, int line);  /* IR_LOC marker (-g) */
 int ir_op_is_float_def(int op);
 int ir_op_is_i64_def(int op);
 
+/* True for any integer wide (*64-family) opcode, whether it defines a 64-bit
+   value, consumes one (a store, compare, argument or return), or converts to
+   or from one.  A front end whose only wide integer is a true 64-bit type uses
+   this to stamp ir_insn.wide_bits = 64 on every such op, which the TMS9995
+   path needs to pick four-word code (see cc_i64_bits in cc/lower.c). */
+int ir_op_is_i64_wide(int op);
+
 /* Write each float temp's register storage format into out[0..fn->ntemps): 1 for
    f32 (single) format, 0 for f64.  See the definition for how the two front ends'
    float models are told apart. */
@@ -506,5 +538,13 @@ extern int target_aot_trap_guarded;
    unreferenced one.  A mode, not per-call data, so it rides a flag; defined in
    ir.c so every driver links one copy. */
 extern int target_function_sections;
+
+/* Thumb-2 encoding mode for the arm32 backend.  0 (the default) emits ARM
+   (A32) instructions, as before.  Set to 1 before target_emit to emit the same
+   code as Thumb-2 (T32): .thumb, .thumb_func, IT blocks around conditional
+   instructions, and the tighter Thumb immediate-offset ranges.  Same ABI and
+   register allocation, so it is a pure encoding mode.  Only the arm32 backend
+   reads it; defined in ir.c so every driver links one copy. */
+extern int target_thumb;
 
 #endif /* IR_H */

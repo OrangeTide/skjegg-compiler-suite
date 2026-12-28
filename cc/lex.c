@@ -314,9 +314,14 @@ parse_int_literal(int *is_long, int *is_llong, int *is_unsigned)
        u suffix allows only the signed types; a hex or octal constant allows
        both (signed first at each width). This is what makes 0xdeadbeef an
        unsigned int rather than a wider signed type. */
-    unsigned long long imax = 0x7fffffffULL, uimax = 0xffffffffULL;
-    unsigned long long lmax  = CC_LONG_SIZE >= 8 ? 0x7fffffffffffffffULL : imax;
-    unsigned long long ulmax = CC_LONG_SIZE >= 8 ? 0xffffffffffffffffULL : uimax;
+    /* type limits follow the target's int and long widths, so a value that
+       overflows a 16-bit int on the TMS9995 is ranked up to long as C requires */
+    unsigned long long uimax = CC_INT_SIZE >= 8 ? 0xffffffffffffffffULL
+                               : ((1ULL << (CC_INT_SIZE * 8)) - 1);
+    unsigned long long imax  = uimax >> 1;
+    unsigned long long ulmax = CC_LONG_SIZE >= 8 ? 0xffffffffffffffffULL
+                               : ((1ULL << (CC_LONG_SIZE * 8)) - 1);
+    unsigned long long lmax  = ulmax >> 1;
     unsigned long long llmax = 0x7fffffffffffffffULL;
     int suf_u = nu > 0, allow_s = !suf_u, allow_u = suf_u || base != 10;
     int start = nl >= 2 ? 2 : nl >= 1 ? 1 : 0;

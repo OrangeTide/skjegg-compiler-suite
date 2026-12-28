@@ -1,0 +1,13 @@
+program strbuild;
+{ Owned strings with reference-counted lifetime on the 16-bit TMS9995.  The
+  concat in the loop allocates a fresh string each turn and releases the old
+  one, so a correct run proves the allocator reclaims through kp_release (a
+  leak would exhaust the small arena). }
+var s: string; i: integer;
+begin
+  s := '';
+  for i := 1 to 8 do
+    s := s + 'ab';
+  WriteLn(s);
+  WriteLn(Length(s));
+end.

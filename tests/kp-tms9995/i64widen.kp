@@ -1,0 +1,18 @@
+program i64widen;
+{ Widening a 32-bit integer into an Int64 on a narrow base is a wide-to-wide
+  SEXTW64 (pair to four words), not the narrow SEXT64.  Also exercises a shift
+  that crosses the 32-bit boundary and a 64-bit compare. }
+function widen(n: integer): int64;
+begin
+  widen := n;                   { integer sign-extends to int64 }
+end;
+var x: int64; n: integer;
+begin
+  n := 2000000;
+  x := widen(n) * widen(n);     { 4e12, overflows 32 bits }
+  WriteLn(x);
+  x := 1;
+  x := x shl 40;                { 1099511627776 }
+  WriteLn(x);
+  if x > 1000000000 then WriteLn(1) else WriteLn(0);   { 64-bit compare }
+end.

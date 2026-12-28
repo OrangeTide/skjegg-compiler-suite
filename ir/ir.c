@@ -9,6 +9,10 @@ int target_aot_trap_guarded = 0;
 /* Opt-in -ffunction-sections (see ir.h).  Off by default. */
 int target_function_sections = 0;
 
+/* Thumb-2 encoding mode for the arm32 backend (see ir.h).  Off (ARM) by
+   default; the arm32 driver raises it for -mthumb. */
+int target_thumb = 0;
+
 struct ir_func *
 ir_new_func(struct arena *a, const char *name)
 {
@@ -159,6 +163,33 @@ ir_op_is_i64_def(int op)
     case IR_LDL64:
     case IR_LEA64: case IR_ADL64:
     case IR_SEXT64: case IR_ZEXT64:
+    case IR_SEXTW64: case IR_ZEXTW64: case IR_TRUNCW64:
+    case IR_CALL64: case IR_CALLI64:
+    case IR_MOV64:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+int
+ir_op_is_i64_wide(int op)
+{
+    switch (op) {
+    case IR_LIC64:
+    case IR_ADD64: case IR_SUB64: case IR_MUL64:
+    case IR_DIVS64: case IR_DIVU64: case IR_MODS64: case IR_MODU64:
+    case IR_AND64: case IR_OR64: case IR_XOR64:
+    case IR_SHL64: case IR_SHRS64: case IR_SHRU64:
+    case IR_NEG64:
+    case IR_CMP64EQ: case IR_CMP64NE:
+    case IR_CMP64LTS: case IR_CMP64LES: case IR_CMP64GTS: case IR_CMP64GES:
+    case IR_CMP64LTU: case IR_CMP64LEU: case IR_CMP64GTU: case IR_CMP64GEU:
+    case IR_LD64: case IR_ST64:
+    case IR_LDL64: case IR_STL64:
+    case IR_SEXT64: case IR_ZEXT64: case IR_TRUNC64:
+    case IR_ARG64:
+    case IR_RETV64:
     case IR_CALL64: case IR_CALLI64:
     case IR_MOV64:
         return 1;

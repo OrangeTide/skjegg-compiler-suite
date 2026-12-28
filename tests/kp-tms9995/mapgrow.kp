@@ -1,0 +1,10 @@
+program mapgrow;
+{ Force the hash table to grow and rehash: 100 entries from a cap of 8. }
+var m: map[integer] of integer; i, total: integer;
+begin
+  for i := 1 to 100 do m[i] := i * i;
+  WriteLn(Length(m));
+  total := 0;
+  for i := 1 to 100 do total := total + m[i];
+  WriteLn(total);
+end.

@@ -3764,6 +3764,19 @@ node_scalar_ptr_pointee(struct node *n)
     return -1;
 }
 
+/* Does the right side of an assignment to a REF <scalar> target reseat it? A REF
+   target takes a pointer value (NEW, @x, another REF <scalar> designator, or the
+   literal 0 for null), which reseats the held pointer; any other right side is a
+   scalar value written through the pointer to its pointee. The four REF <scalar>
+   targets (variable, record field, vector element, map value) share this test. */
+static int
+rhs_reseats(struct node *rhs)
+{
+    return rhs->kind == N_NEW || rhs->kind == N_ADDR ||
+           (rhs->kind == N_INT && rhs->ival == 0) ||
+           node_scalar_ptr_pointee(rhs) >= 0;
+}
+
 /* Lower node to a scalar pointer temp (pointer-width), type-checking its pointee
    against want_ty (-1 = any). 0 is null. A REF <scalar> variable yields the
    pointer it holds, not its auto-dereferenced pointee. */
@@ -5132,9 +5145,7 @@ lower_stmt(struct node *n)
                 /* a REF <scalar> field: a REF right side (NEW/@x/q/0) reseats the
                    held pointer; a scalar right side writes through to the pointee,
                    exactly as for a REF <scalar> variable. */
-                if (n->a->kind == N_NEW || n->a->kind == N_ADDR ||
-                    (n->a->kind == N_INT && n->a->ival == 0) ||
-                    node_scalar_ptr_pointee(n->a) >= 0) {
+                if (rhs_reseats(n->a)) {
                     int p = lower_scalar_ptr_value(n->a, fld->ty, n->line);
                     emit_store_ptr_at(addr, p);
                 } else {
@@ -5184,9 +5195,7 @@ lower_stmt(struct node *n)
                 /* REF-scalar vector element: a REF right side reseats the element
                    pointer, a scalar right side writes through to the pointee */
                 struct var *tv = &vars[tvi];
-                if (n->a->kind == N_NEW || n->a->kind == N_ADDR ||
-                    (n->a->kind == N_INT && n->a->ival == 0) ||
-                    node_scalar_ptr_pointee(n->a) >= 0) {
+                if (rhs_reseats(n->a)) {
                     int p = lower_scalar_ptr_value(n->a, tv->ty, n->line);
                     emit_store_ptr_at(lower_vec_elem_addr(tv, n->b->a, n->line), p);
                 } else {
@@ -5197,9 +5206,7 @@ lower_stmt(struct node *n)
                 /* REF-scalar map value: reseat on a REF right side, else write
                    through to the pointee */
                 struct var *tv = &vars[tvi];
-                if (n->a->kind == N_NEW || n->a->kind == N_ADDR ||
-                    (n->a->kind == N_INT && n->a->ival == 0) ||
-                    node_scalar_ptr_pointee(n->a) >= 0) {
+                if (rhs_reseats(n->a)) {
                     int p = lower_scalar_ptr_value(n->a, tv->map_valty, n->line);
                     emit_store_ptr_at(lower_map_slot(tv, n->b->a, 1, n->line), p);
                 } else {
@@ -5226,9 +5233,7 @@ lower_stmt(struct node *n)
                 /* a REF <scalar>: a REF-typed right side reseats the pointer (p =
                    NEW/@x/q/0); a scalar right side writes through to the pointee
                    (p = value stores *p). */
-                if (n->a->kind == N_NEW || n->a->kind == N_ADDR ||
-                    (n->a->kind == N_INT && n->a->ival == 0) ||
-                    node_scalar_ptr_pointee(n->a) >= 0) {
+                if (rhs_reseats(n->a)) {
                     int p = lower_scalar_ptr_value(n->a, vars[vi].ty, n->line);
                     var_store_ptr(&vars[vi], p);
                 } else {

@@ -524,6 +524,9 @@ main(int argc, char **argv)
     out = fopen(outpath, "w");
     if (!out)
         die("cannot open %s", outpath);
+#ifdef A32_DEFAULT_THUMB
+    target_thumb = 1;    /* exercise the Thumb-2 encoding mode */
+#endif
     target_emit(out, &prog);
     fclose(out);
 

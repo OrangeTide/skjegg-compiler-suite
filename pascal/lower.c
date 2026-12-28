@@ -48,20 +48,38 @@ new_label(void)
  * builds, where a pointer is a full 64-bit value and differs in width from an
  * int.  There the front end emits the IR's 64-bit address opcodes (IR_LEA64,
  * IR_ADL64, IR_LDL64, IR_ADD64, IR_ARG64), keeps pointer-carrying slots 8 bytes,
- * and loads a pointee scalar with the ordinary 32-bit IR_LW / IR_SW.  The ILP32
+ * and loads a pointee scalar with the ordinary 32-bit PC_LW / PC_SW.  The ILP32
  * targets (ColdFire) leave SKJ_LP64 unset and keep the 32-bit address opcodes,
  * so a single IR_ADD / IR_LEA serves both a value and an address.
+ *
+ * The 16-bit TMS9995 is a third width: a pointer and the scalar integer unit are
+ * both two bytes, so PC_LW / PC_SW are the halfword IR_LH / IR_SH, PC_SCALAR_BYTES
+ * is 2, and Integer, LongInt and Cardinal are 16-bit.  A program that needs a
+ * wider integer uses Int64 (the 8-byte wide type, unchanged on every target).
  ****************************************************************/
 
 #define PC_LP64_ON   SKJ_LP64
 #define PC_PTR_BYTES SKJ_PTR_BYTES
 
+#ifdef CC_TMS9995
+#define PC_SCALAR_BYTES 2
+#define PC_SCALAR_IR IR_I16
+#define PC_LW IR_LH
+#define PC_SW IR_SH
+#else
+#define PC_SCALAR_BYTES 4
+#define PC_SCALAR_IR IR_I32
+#define PC_LW IR_LW
+#define PC_SW IR_SW
+#endif
+
 /* A heap string value is a pointer to a {refcount, kind, len, cap} descriptor
-   (four 32-bit words, 16 bytes) with the bytes following it; NULL is the empty
-   string.  The bytes of character N (1-based) are at offset PSTR_HDR + (N-1).
-   The layout matches the backend's strobj global emission and the runtime's
-   struct pstr. */
-#define PSTR_HDR 16
+   (four scalar words) with the bytes following it; NULL is the empty string.
+   The bytes of character N (1-based) are at offset PSTR_HDR + (N-1).  The
+   header is four scalar-integer fields, so it is 16 bytes with a 4-byte scalar
+   and 8 on the 16-bit TMS9995; the runtime's struct pstr packs to the same.
+   The layout matches the backend's strobj global emission. */
+#define PSTR_HDR (4 * PC_SCALAR_BYTES)
 
 /* Bytes reserved inline for a file variable.  The runtime (pascal_rt.c) owns
    the layout of its struct pfile; this only has to be >= sizeof that struct.
@@ -750,9 +768,9 @@ type_has_managed(const char *name)
     return 0;
 }
 
-/* Storage size in bytes for a type name.  The scalar unit is 4 bytes; Int64,
-   QWord and double-precision reals are 8; single is 4; aggregates carry their
-   own total_size. */
+/* Storage size in bytes for a type name.  The scalar unit is PC_SCALAR_BYTES
+   (4, or 2 on the 16-bit TMS9995); Int64, QWord and double-precision reals are
+   8; single is 4; aggregates carry their own total_size. */
 static int
 type_bytes(const char *name)
 {
@@ -760,7 +778,7 @@ type_bytes(const char *name)
     int fw;
 
     if (!name)
-        return 4;
+        return PC_SCALAR_BYTES;
     if (is_i64_type_name(name))
         return 8;
     fw = float_fw_of_name(name);
@@ -770,14 +788,14 @@ type_bytes(const char *name)
         return 4;               /* single */
     t = find_type(name);
     if (!t)
-        return 4;
+        return PC_SCALAR_BYTES;
     if (t->is_string)
         return PC_PTR_BYTES;
     if (t->alias_of)
         return type_bytes(t->alias_of);
     if (t->total_size)
         return t->total_size;
-    return 4;
+    return PC_SCALAR_BYTES;
 }
 
 /* Natural alignment of a record field: the largest power of two that is no
@@ -984,8 +1002,14 @@ register_type(struct node *td)
         if (lo < -2147483647LL - 1 || hi > 2147483647LL) {
             t->is_i64 = 1;
             t->total_size = 8;
+#ifdef CC_TMS9995
+        } else if (lo < -32768LL || hi > 32767LL) {
+            /* beyond the 16-bit scalar unit: use the wide Int64 type here */
+            t->is_i64 = 1;
+            t->total_size = 8;
+#endif
         } else {
-            t->total_size = 4;
+            t->total_size = PC_SCALAR_BYTES;
         }
         return;
     }
@@ -1017,7 +1041,7 @@ register_type(struct node *td)
         t->is_ordinal = 1;
         t->lo_bound = (int)td->ival;
         t->hi_bound = td->slen;
-        t->total_size = 4;
+        t->total_size = PC_SCALAR_BYTES;
         return;
     }
 
@@ -1274,22 +1298,34 @@ static void
 emit_block_copy(int dst_addr, int src_addr, int nbytes)
 {
     struct ir_insn *ins;
-    int nwords = nbytes / 4;
+    int wb = PC_SCALAR_BYTES;   /* the PC_LW / PC_SW transfer width */
+    int off = 0, tmp;
 
-    for (int i = 0; i < nwords; i++) {
-        int sa = src_addr, da = dst_addr, tmp;
-        if (i > 0) {
-            int off = lower_const(i * 4);
-            sa = emit_addp(src_addr, off);
-            da = emit_addp(dst_addr, off);
+    /* Copy whole words, then any trailing bytes (an aggregate on the 16-bit
+       target can be an odd number of bytes, e.g. a record with a char field). */
+    while (nbytes - off >= wb) {
+        int sa = src_addr, da = dst_addr;
+        if (off) {
+            int oc = lower_const(off);
+            sa = emit_addp(src_addr, oc);
+            da = emit_addp(dst_addr, oc);
         }
         tmp = new_temp();
-        ins = emit(IR_LW);
-        ins->dst = tmp;
-        ins->a = sa;
-        ins = emit(IR_SW);
-        ins->a = da;
-        ins->b = tmp;
+        ins = emit(PC_LW); ins->dst = tmp; ins->a = sa;
+        ins = emit(PC_SW); ins->a = da; ins->b = tmp;
+        off += wb;
+    }
+    while (nbytes - off >= 1) {
+        int sa = src_addr, da = dst_addr;
+        if (off) {
+            int oc = lower_const(off);
+            sa = emit_addp(src_addr, oc);
+            da = emit_addp(dst_addr, oc);
+        }
+        tmp = new_temp();
+        ins = emit(IR_LB); ins->dst = tmp; ins->a = sa;
+        ins = emit(IR_SB); ins->a = da; ins->b = tmp;
+        off += 1;
     }
 }
 
@@ -1583,7 +1619,7 @@ emit_str_new_call(const char *name, int *args, int nargs)
 static int
 emit_load_ptr_at(int addr)
 {
-    struct ir_insn *ins = emit(PC_LP64_ON ? IR_LD64 : IR_LW);
+    struct ir_insn *ins = emit(PC_LP64_ON ? IR_LD64 : PC_LW);
     ins->dst = new_temp();
     ins->a = addr;
     mark_ptr(ins->dst);
@@ -1594,7 +1630,7 @@ emit_load_ptr_at(int addr)
 static void
 emit_store_ptr_at(int addr, int val)
 {
-    struct ir_insn *ins = emit(PC_LP64_ON ? IR_ST64 : IR_SW);
+    struct ir_insn *ins = emit(PC_LP64_ON ? IR_ST64 : PC_SW);
     ins->a = addr;
     ins->b = val;
 }
@@ -1696,7 +1732,7 @@ load_sym(struct sym *s)
                 mark_float(ins->dst, ffw);
                 return ins->dst;
             }
-            ins = emit(i64 ? IR_LD64 : IR_LW);
+            ins = emit(i64 ? IR_LD64 : PC_LW);
             ins->dst = new_temp();
             ins->a = addr;
             if (i64)
@@ -1728,7 +1764,7 @@ load_sym(struct sym *s)
             mark_float(ins->dst, ffw);
             return ins->dst;
         }
-        ins = emit(i64 ? IR_LD64 : IR_LW);
+        ins = emit(i64 ? IR_LD64 : PC_LW);
         ins->dst = new_temp();
         ins->a = addr;
         if (i64)
@@ -1798,7 +1834,7 @@ store_sym(struct sym *s, int val, int str_owned)
     if (s->is_local) {
         if (s->is_var_param) {
             int addr = emit_load_ptr(s->slot);
-            ins = emit(ffw >= 0 ? IR_FSD : i64 ? IR_ST64 : IR_SW);
+            ins = emit(ffw >= 0 ? IR_FSD : i64 ? IR_ST64 : PC_SW);
             ins->a = addr;
             ins->b = val;
             if (ffw >= 0)
@@ -1812,7 +1848,7 @@ store_sym(struct sym *s, int val, int str_owned)
         }
     } else {
         int addr = emit_lea_sym(s->name);
-        ins = emit(ffw >= 0 ? IR_FSD : i64 ? IR_ST64 : IR_SW);
+        ins = emit(ffw >= 0 ? IR_FSD : i64 ? IR_ST64 : PC_SW);
         ins->a = addr;
         ins->b = val;
         if (ffw >= 0)
@@ -2835,9 +2871,16 @@ lower_expr(struct node *n)
 
     switch (n->kind) {
     case N_NUM:
-        /* A literal outside the signed 32-bit range is a 64-bit constant. */
+        /* A literal too wide for the scalar integer unit is a 64-bit constant:
+           the signed 32-bit range on most targets, the signed 16-bit range on
+           the TMS9995 (whose Integer, and the IR_LIC immediate, hold 16 bits). */
+#ifdef CC_TMS9995
+        if (n->ival < -32768L || n->ival > 32767L)
+            return lower_const64(n->ival);
+#else
         if (n->ival < -2147483647L - 1 || n->ival > 2147483647L)
             return lower_const64(n->ival);
+#endif
         return lower_const(n->ival);
 
     case N_REAL:
@@ -2908,7 +2951,7 @@ lower_expr(struct node *n)
             if (nwith > 0) {
                 int addr = with_field_addr(n->name);
                 if (addr >= 0) {
-                    ins = emit(IR_LW);
+                    ins = emit(PC_LW);
                     ins->dst = new_temp();
                     ins->a = addr;
                     return ins->dst;
@@ -2953,7 +2996,7 @@ lower_expr(struct node *n)
         else if (is_i64_type_name(etname))
             ins = emit(IR_LD64);
         else
-            ins = emit(IR_LW);
+            ins = emit(PC_LW);
         ins->dst = new_temp();
         ins->a = addr;
         if (ins->op == IR_LD64)
@@ -3866,7 +3909,7 @@ component_write_addr(struct node *v, const char *comptype, int compsz, int line)
         ins = emit(IR_ST64);
     } else {
         val = to_i32(val);
-        ins = emit(IR_SW);
+        ins = emit(PC_SW);
     }
     ins->a = addr;
     ins->b = val;
@@ -3979,7 +4022,7 @@ lower_open_array_ctor(struct node *setnode, struct type_def *arr)
             si = emit(IR_ST64);
         } else {
             val = to_i32(val);
-            si = emit(IR_SW);
+            si = emit(PC_SW);
         }
         si->a = addr;
         si->b = val;
@@ -4491,7 +4534,7 @@ lower_call(struct node *n)
                     die("lower:%d: undefined '%s'", n->line, r->name);
                 store_sym(s, ret, 0);
             } else {
-                struct ir_insn *si = emit(IR_SW);
+                struct ir_insn *si = emit(PC_SW);
                 si->a = lower_lvalue_addr(r);
                 si->b = to_i32(ret);
             }
@@ -5314,7 +5357,7 @@ lower_call(struct node *n)
                 mark_i64(nv);
                 ins = emit(IR_ST64);
             } else {
-                ins = emit(IR_SW);
+                ins = emit(PC_SW);
             }
             ins->a = addr;
             ins->b = nv;
@@ -5852,7 +5895,7 @@ lower_stmt_inner(struct node *n)
                     ins = emit(IR_ST64);
                 } else {
                     val = to_i32(val);
-                    ins = emit(IR_SW);
+                    ins = emit(PC_SW);
                 }
                 ins->a = addr;
                 ins->b = val;
@@ -5895,7 +5938,7 @@ lower_stmt_inner(struct node *n)
                 int addr = with_field_addr(lhs_name);
                 if (addr >= 0) {
                     val = lower_expr(n->b);
-                    ins = emit(IR_SW);
+                    ins = emit(PC_SW);
                     ins->a = addr;
                     ins->b = val;
                     return;
@@ -6803,7 +6846,7 @@ lower_program(struct arena *a, struct node *ast)
 
         g = arena_zalloc(lower_arena, sizeof(*g));
         g->name = arena_strdup(lower_arena, d->name);
-        g->base_type = IR_I32;
+        g->base_type = PC_SCALAR_IR;
         {
             int gfw = d->sval ? float_fw_of_name(d->sval) : -1;
             if (gfw == FWIDTH_F32) {
@@ -6813,9 +6856,9 @@ lower_program(struct arena *a, struct node *ast)
             } else if (d->sval) {
                 vtd = find_type(d->sval);
                 if (vtd)
-                    g->arr_size = vtd->total_size / 4;
+                    g->arr_size = vtd->total_size / PC_SCALAR_BYTES;
                 else if (is_i64_type_name(d->sval))
-                    g->arr_size = 2;    /* 8 bytes, two i32 words */
+                    g->arr_size = 8 / PC_SCALAR_BYTES;    /* 8 bytes */
             }
         }
         if (vtd && vtd->is_set) {
@@ -6856,7 +6899,7 @@ lower_program(struct arena *a, struct node *ast)
         if (vtd && vtd->is_dynarray) {
             /* a dynamic array global is a single pointer word, NULL (the empty
                array) until SetLength or assignment gives it a descriptor. */
-            g->base_type = PC_LP64_ON ? IR_I64 : IR_I32;
+            g->base_type = PC_LP64_ON ? IR_I64 : PC_SCALAR_IR;
             g->is_ptr = 1;
             g->arr_size = 1;
             g->init_ivals = NULL;
@@ -6873,7 +6916,7 @@ lower_program(struct arena *a, struct node *ast)
             /* a heap string global is a single pointer word, NULL (the empty
                string) unless initialized with a literal, in which case it
                points at a static strobj object. */
-            g->base_type = PC_LP64_ON ? IR_I64 : IR_I32;
+            g->base_type = PC_LP64_ON ? IR_I64 : PC_SCALAR_IR;
             g->is_ptr = 1;
             g->arr_size = 1;
             g->init_ivals = NULL;
@@ -7086,6 +7129,22 @@ lower_program(struct arena *a, struct node *ast)
     free(types);
     types = NULL;
     ntypes = type_cap = 0;
+
+#ifdef CC_TMS9995
+    /* Pascal's only wide integer is a true 64-bit Int64, never a 32-bit long.
+       Stamp wide_bits = 64 on every integer *64-family op so the 16-bit backend
+       picks four-word code and the slot promoter keeps an Int64 slot in memory.
+       The field is ignored on every target whose wide family is already 64 bits,
+       so this is TMS9995-only. */
+    {
+        struct ir_func *fn;
+        struct ir_insn *in;
+        for (fn = prog->funcs; fn; fn = fn->next)
+            for (in = fn->head; in; in = in->next)
+                if (ir_op_is_i64_wide(in->op))
+                    in->wide_bits = 64;
+    }
+#endif
 
     return prog;
 }

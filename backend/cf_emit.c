@@ -25,6 +25,7 @@
  */
 
 #include "ir.h"
+#include "wideops.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1676,7 +1677,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
         fprintf(out, "\tmove.l %s, -(%%sp)\n", dregs[bhi]);
         fprintf(out, "\tmove.l %s, -(%%sp)\n", dregs[alo]);
         fprintf(out, "\tmove.l %s, -(%%sp)\n", dregs[ahi]);
-        fprintf(out, "\tjsr __muldi3\n");
+        fprintf(out, "\tjsr %s\n", skj_wideop_helper64(i->op));
         fprintf(out, "\tlea 16(%%sp), %%sp\n");
         if (dhi != 0)
             fprintf(out, "\tmove.l %%d0, %s\n", dregs[dhi]);
@@ -1691,10 +1692,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
     case IR_MODS64:
     case IR_MODU64: {
         int ahi, alo, bhi, blo, dhi, dlo;
-        const char *helper =
-            i->op == IR_DIVS64 ? "__divdi3" :
-            i->op == IR_DIVU64 ? "__udivdi3" :
-            i->op == IR_MODS64 ? "__moddi3" : "__umoddi3";
+        const char *helper = skj_wideop_helper64(i->op);
 
         i64_rs(out, fn, i->a, &ahi, &alo);
         i64_rs(out, fn, i->b, &bhi, &blo);
@@ -1803,12 +1801,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
         i64_rs(out, fn, i->a, &ahi, &alo);
         sb = rs(out, fn, i->b, 1);
         i64_rd(fn, i->dst, &dhi, &dlo);
-        if (i->op == IR_SHL64)
-            func = "__ashldi3";
-        else if (i->op == IR_SHRS64)
-            func = "__ashrdi3";
-        else
-            func = "__lshrdi3";
+        func = skj_wideop_helper64(i->op);
         fprintf(out, "\tmove.l %s, -(%%sp)\n", sb);
         fprintf(out, "\tmove.l %s, -(%%sp)\n", dregs[alo]);
         fprintf(out, "\tmove.l %s, -(%%sp)\n", dregs[ahi]);

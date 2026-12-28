@@ -473,6 +473,19 @@ kpb_insn(const char *mnem, int dst, int a, int b, long long imm,
 }
 
 void
+kpb_insn_wide(int bits)
+{
+    /* Set wide_bits on the just-emitted instruction.  The front end calls this
+       right after kpb_insn for a *64-family op whose value's real width differs
+       from the target's natural wide width: on the TMS9995 a genuine 8-byte
+       int64 or set carries 64, so the backend picks four-word code over the
+       two-word code of a 32-bit integer pair.  A no-op on every target whose
+       wide family is already 64-bit, where the front end never emits it. */
+    if (cur_fn && cur_fn->tail)
+        cur_fn->tail->wide_bits = bits;
+}
+
+void
 kpb_asm_basic(const char *tmpl)
 {
     struct ir_insn *in = ir_emit(cur_fn, IR_ASM);

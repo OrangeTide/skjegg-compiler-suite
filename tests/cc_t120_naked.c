@@ -24,6 +24,9 @@ ret42(void)
 #elif defined(__skj_x86_64__)
     asm("mov eax, 42");
     asm("ret");
+#elif defined(__skj_tms9995__)
+    asm("li r1, 42");
+    asm("b *r11");
 #else
 #error "cc_t120_naked: no naked-return asm for this target"
 #endif

@@ -105,6 +105,7 @@ static const struct op_entry op_table[] = {
     { "LDL64", IR_LDL64 }, { "STL64", IR_STL64 },
     { "VA_START", IR_VA_START },
     { "SEXT64", IR_SEXT64 }, { "ZEXT64", IR_ZEXT64 }, { "TRUNC64", IR_TRUNC64 },
+    { "SEXTW64", IR_SEXTW64 }, { "ZEXTW64", IR_ZEXTW64 }, { "TRUNCW64", IR_TRUNCW64 },
     { "ARG64", IR_ARG64 }, { "RETV64", IR_RETV64 },
     { "CALL64", IR_CALL64 }, { "CALLI64", IR_CALLI64 },
     { "RETV_AGG", IR_RETV_AGG }, { "CALL_AGG", IR_CALL_AGG },

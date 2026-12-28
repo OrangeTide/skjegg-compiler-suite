@@ -1,0 +1,17 @@
+program i64narrow;
+{ Narrowing an Int64 back to a 32-bit integer on a narrow base is a wide-to-wide
+  TRUNCW64 (four words to the register pair), the inverse of i64widen.  The source
+  values exceed 16 bits, so the result must be a full 32-bit integer, not a base
+  word. }
+var x: int64; n: integer;
+begin
+  x := 10000000003;
+  n := x mod 1000;              { int64 mod, then narrow to integer }
+  WriteLn(n);
+  x := 65538;                   { above the 16-bit base word }
+  n := x;                       { narrow int64 -> 32-bit integer }
+  WriteLn(n);
+  x := x * 1000;                { 65538000, still 32-bit }
+  n := x;
+  WriteLn(n);
+end.

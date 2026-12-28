@@ -84,7 +84,7 @@ cc_type_size(struct cc_type *t)
     case TY_VOID:   return 1;
     case TY_CHAR:   return 1;
     case TY_SHORT:  return 2;
-    case TY_INT:    return 4;
+    case TY_INT:    return CC_INT_SIZE;
     case TY_LONG:      return CC_LONG_SIZE;
     case TY_LONG_LONG: return 8;
     case TY_FLOAT16: return 2;
@@ -104,7 +104,7 @@ cc_type_size(struct cc_type *t)
        offset, rounded to the struct alignment, matters), and a negative here
        would make layout_struct's running offset go backwards. */
     case TY_ARRAY:  return t->array_len < 0 ? 0 : cc_type_size(t->base) * t->array_len;
-    case TY_ENUM:   return 4;
+    case TY_ENUM:   return CC_INT_SIZE;
     case TY_STRUCT:
     case TY_UNION:
         return t->size;
@@ -122,7 +122,7 @@ cc_type_align(struct cc_type *t)
     case TY_VOID:      return 1;
     case TY_CHAR:      return 1;
     case TY_SHORT:     return 2;
-    case TY_INT:       return 4;
+    case TY_INT:       return CC_INT_SIZE;
     case TY_LONG:      return CC_LONG_SIZE;
     /* 8-byte types are 8-aligned in a struct, matching the RV32 psABI and the
        64-bit targets (arm64, rv64, x86-64) so an fld/fsd on a double field is
@@ -138,7 +138,7 @@ cc_type_align(struct cc_type *t)
 #endif
     case TY_PTR:    return CC_PTR_SIZE;
     case TY_ARRAY:  return cc_type_align(t->base);
-    case TY_ENUM:   return 4;
+    case TY_ENUM:   return CC_INT_SIZE;
     case TY_STRUCT:
     case TY_UNION:
         return t->align;

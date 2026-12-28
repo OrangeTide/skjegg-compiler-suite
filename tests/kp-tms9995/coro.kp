@@ -1,0 +1,23 @@
+program corotest;
+{ A generator coroutine on the 16-bit TMS9995: `start` carves a private stack from
+  the managed arena, each resume runs the body to its next yield, and the yielded
+  32-bit integer crosses back through the resume/yield protocol pair. The context
+  switch is runtime/co_switch_tms9995.S. }
+procedure counter;
+var i: integer;
+begin
+  i := 0;
+  while i < 5 do begin
+    i := i + 1;
+    yield i * 100000;      { past 16 bits, so the full 32-bit transfer is exercised }
+  end;
+end;
+var k: process;
+begin
+  k := start counter;
+  WriteLn(k(0));
+  WriteLn(k(0));
+  WriteLn(k(0));
+  WriteLn(k(0));
+  WriteLn(k(0));
+end.

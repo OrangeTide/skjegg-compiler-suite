@@ -1,0 +1,17 @@
+program arrsum;
+{ A dynamic array of 32-bit integers on the 16-bit TMS9995: SetLength allocates
+  managed storage, the elements are indexed and summed, and values past 16 bits
+  prove the elements are genuine 32-bit integers. }
+var a: array of integer; i, total: integer;
+begin
+  SetLength(a, 10);
+  for i := 0 to 9 do
+    a[i] := 100000 + i * 1000;
+  total := 0;
+  for i := 0 to 9 do
+    total := total + a[i];
+  WriteLn(total);
+  WriteLn(Length(a));
+  WriteLn(a[0]);
+  WriteLn(a[9]);
+end.

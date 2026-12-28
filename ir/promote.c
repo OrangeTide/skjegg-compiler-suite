@@ -131,12 +131,19 @@ ir_promote_slots(struct ir_func *fn, int promote_wide)
             n_ldl[sl]++;
             break;
         case IR_STL64:
-            if (in->a < 0 || in->a >= nt) { n_other[sl]++; break; }
+            /* A 64-bit-wide (long long) slot on a target whose wide family is
+               only 32-bit (the TMS9995) is not a promotable register pair; keep
+               it in memory.  wide_bits is 0 on every other target, so this never
+               fires there. */
+            if (in->a < 0 || in->a >= nt || in->wide_bits >= 64) {
+                n_other[sl]++; break;
+            }
             store_seen[sl] = 1;
             n_wide[sl]++;
             break;
         case IR_LDL64:
-            if (in->dst < 0 || in->dst >= nt || !store_seen[sl]) {
+            if (in->dst < 0 || in->dst >= nt || !store_seen[sl] ||
+                in->wide_bits >= 64) {
                 n_other[sl]++; break;
             }
             n_wide[sl]++;

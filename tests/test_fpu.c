@@ -298,6 +298,9 @@ main(int argc, char **argv)
         out = stdout;
     }
 
+#ifdef A32_DEFAULT_THUMB
+    target_thumb = 1;    /* exercise the Thumb-2 encoding mode */
+#endif
     target_emit(out, &prog);
 
     if (outpath)

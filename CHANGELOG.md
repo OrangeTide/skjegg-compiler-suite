@@ -6,6 +6,53 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.81.0
+
+skjegg grows a 16-bit tier and two more C backends, all reached through one
+parametric target descriptor instead of a fork of the common paths. The TMS9995
+joins as a full target: C, Pascal, and Kobold compile to it and run under an
+in-tree program runner over a vendored CPU core. RISC-V RV64 and 32-bit ARM
+(both the ARM and Thumb-2 encodings) join as C backends.
+
+#### Added
+- A parametric target descriptor states each target's word width, endianness,
+  and register set in one profile, and a shared wide-op helper dispatch lowers
+  operations wider than a target's native word through the runtime. A new
+  backend declares its shape rather than copying the integer core.
+- The TMS9995, a 16-bit big-endian target, as a full tier across three
+  languages:
+  - C: the integer core, 32-bit `long` and 64-bit `long long` through the
+    wide-op width axis, single-precision `float` and `double` through
+    soft-float helper calls, by-value structs, aggregate and designated global
+    initializers, variadic functions, `naked` functions, and GNU `alias`
+    symbols.
+  - Pascal: the full corpus, with a 16-bit `Integer`, a true 64-bit `Int64`,
+    strings, and a width-independent runtime RNG.
+  - Kobold: `WideInt` and `Int64`, the managed heap (owned strings with ARC,
+    dynamic arrays, and maps), `real` printed through the shared formatter, and
+    coroutines.
+  - `skj-run` grows a TMS9995 program runner over the vendored single-header
+    CPU core; the console ports sit above on-chip RAM and the image is capped at
+    the 0xF000 on-chip region.
+  - `skj-as-tms9995` dead-strips unreferenced `.text` functions so a soft-float
+    program fits the small image (a hello drops from about 30 KiB to 3.6 KiB).
+    `SKJ_NO_GC` disables the pass and `SKJ_GC_DEBUG` reports section sizes.
+- A RISC-V RV64 C backend (`skj-cc-rv64`), its cc corpus green.
+- A 32-bit ARM C backend (`skj-cc-arm32`) with a Thumb-2 encoding mode
+  (`skj-cc-thumb2`), native `_Float16`, the i64/ops/fpu integration tests, and
+  the ARM struct and variadic ABI.
+- blep8's TMS9900 unit and fuzz suites are vendored as `make test-tms9900` (in
+  `check-all`) and `make test-tms9900-fuzz`.
+
+#### Changed
+- The vendored TMS9900 CPU core is resynced from upstream, which corrects the
+  `JLT` jump to test the arithmetic condition rather than the logical one.
+- `cwasm` is resynced from upstream (threaded dispatch, faster LEB decoding).
+
+#### Fixed
+- A cast to `void` discards its operand without converting it, so a discarded
+  expression no longer emits a stray conversion. All C backends.
+
 ### 0.80.0
 
 BASIC's typed references reach the rest of the language. A `REF` to a scalar now

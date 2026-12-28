@@ -319,7 +319,8 @@ cp "$S/ir/ir.c" "$S/ir/ir.h" "$S/ir/util.c" "$S/ir/util.h" \
 # backends
 if [ "$has_cf" -eq 1 ]; then
     mkdir -p "$DEST/backend" "$DEST/runtime"
-    cp "$S/backend/cf_emit.c" "$S/backend/regalloc_cf.c" "$DEST/backend/"
+    cp "$S/backend/cf_emit.c" "$S/backend/regalloc_cf.c" \
+       "$S/backend/wideops.h" "$DEST/backend/"
     # start.S .includes crt_entry_cf.S (argv/entry) and syscall_cf.S (the shared
     # syscall seam), so all three ship.
     cp "$S/runtime/start.S" "$S/runtime/crt_entry_cf.S" \
@@ -329,7 +330,7 @@ if [ "$has_rv" -eq 1 ]; then
     mkdir -p "$DEST/backend" "$DEST/runtime"
     cp "$S/backend/rv_select.c" "$S/backend/rv_mc_text.c" \
        "$S/backend/rv_mc.h" "$S/backend/rv_select.h" "$S/backend/rv_mc_text.h" \
-       "$S/backend/regalloc_rv.c" "$DEST/backend/"
+       "$S/backend/regalloc_rv.c" "$S/backend/wideops.h" "$DEST/backend/"
     # start_rv.S .includes crt_entry_rv.S (argv/entry), syscall_rv.S (the shared
     # syscall seam) and i64_rv.S (64-bit integer helpers), so all ship.
     cp "$S/runtime/start_rv.S" "$S/runtime/crt_entry_rv.S" \
@@ -342,7 +343,8 @@ if [ "$has_mips" -eq 1 ]; then
     # PlayStation R3051).  start_psx.S is the BIOS-TTY crt for the PS-EXE that
     # skj-ld-mips writes.
     mkdir -p "$DEST/backend" "$DEST/runtime"
-    cp "$S/backend/mips_emit.c" "$S/backend/regalloc_mips.c" "$DEST/backend/"
+    cp "$S/backend/mips_emit.c" "$S/backend/regalloc_mips.c" \
+       "$S/backend/wideops.h" "$DEST/backend/"
     cp "$S/runtime/start_mips.S" "$S/runtime/start_psx.S" \
        "$S/runtime/half.c" "$S/runtime/softfloat.c" "$DEST/runtime/"
 fi

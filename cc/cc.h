@@ -17,6 +17,23 @@
 
 #define CC_PTR_SIZE  SKJ_PTR_BYTES
 #define CC_LONG_SIZE SKJ_LONG_BYTES
+/* int and enum width.  4 on every flat target; 2 on the 16-bit TMS9995, where
+   int and pointer are both two bytes.  Sourced from the descriptor so a new
+   narrow target needs no cc change. */
+#define CC_INT_SIZE  SKJ_INT_BYTES
+/* Width in bits of the IR integer temp the base ops work in: int width (16 on
+   TMS9995, 32 on every flat target, since there int is 4 bytes). A value
+   narrower than this is normalized (masked or sign-extended) to fit; one at
+   this width or wider is left alone. */
+#define CC_INT_BITS  (CC_INT_SIZE * 8)
+/* Width in bits of the IR wide (*64-family) opcode family on this target.  The
+   family covers the smallest integer type wider than int: that is `long` where
+   long outranks int (32-bit on the TMS9995, 64-bit under LP64), otherwise only
+   `long long` (64-bit on the ILP32 flat targets).  It is 64 everywhere but the
+   TMS9995, where the wide family is a two-word register pair and a `long long`
+   needs the ir_insn.wide_bits flag to ask the backend for four-word code. */
+#define CC_WIDE_NATURAL_BITS \
+    ((CC_LONG_SIZE > CC_INT_SIZE) ? (CC_LONG_SIZE * 8) : 64)
 
 /****************************************************************
  * Tokens

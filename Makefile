@@ -170,6 +170,16 @@ BE_CF   := backend/regalloc_cf.c backend/cf_emit.c
 # so the shared selector + GAS text sink replace rv_emit.c for every RV tool and
 # integration test.  The JIT (jit/jit_rv.c byte sink) drives the same selector.
 BE_RV   := backend/regalloc_rv.c backend/rv_select.c backend/rv_mc_text.c
+# TMS9995: the first sub-32-bit backend.  A direct emitter (no select/mc split
+# yet), the 16-bit shape of the ColdFire stack-ABI backend.
+BE_TMS9995 := backend/regalloc_tms9995.c backend/tms9995_emit.c
+# RV64 (LP64): a dedicated backend modeled on the LP64 shape (single-register
+# i64, *W ops for 32-bit int, ld/sd), not a widened rv32.  AOT text only.
+BE_RV64 := backend/regalloc_rv64.c backend/rv64_select.c backend/rv64_mc_text.c
+# ARM32 (ILP32, ARMv7-A, hard-float): the first from-scratch ISA, modeled on the
+# RV32 ILP32 shape (register-pair i64, 4-byte words) with ARM instruction text.
+# AOT text only.
+BE_ARM32 := backend/regalloc_arm32.c backend/arm32_select.c backend/arm32_mc_text.c
 BE_MIPS := backend/regalloc_mips.c backend/mips_emit.c
 BE_A64  := backend/regalloc_arm64.c backend/arm64_emit.c
 BE_X64  := backend/regalloc_x86.c backend/x86_emit.c
@@ -230,7 +240,8 @@ TOOLS := build/skj-sc build/skj-sc-rv build/skj-sc-mips build/skj-sc-arm64 \
          build/skj-as-x86-64 build/skj-as-aarch64 build/skj-ld-aarch64 \
          build/skj-ld-x86-64 build/skj-ld-arm64 \
          build/skj-cpp build/skj-cc build/skj-cc-x86-64 build/skj-cc-arm64 \
-         build/skj-cc-rv build/skjcc build/skj-run \
+         build/skj-cc-rv build/skj-cc-rv64 build/skj-cc-arm32 build/skj-cc-thumb2 \
+         build/skj-cc-tms9995 build/skj-as-tms9995 build/tms9995 build/skjcc build/skj-run \
          build/skj-addr2line build/skj-dbg \
          $(NATIVE_JIT) $(NATIVE_KP_JIT) $(if $(HOST_IS_ARM64),,build/skj-kp-patrol) \
          build/skj-kpc \
@@ -279,6 +290,9 @@ CC_SRC := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_CF)
 CC_SRC_X64 := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_X64_SEL)
 CC_SRC_A64 := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_A64_SEL)
 CC_SRC_RV := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_RV)
+CC_SRC_RV64 := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_RV64)
+CC_SRC_ARM32 := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_ARM32)
+CC_SRC_TMS9995 := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_TMS9995)
 CC_SRC_MIPS := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_MIPS)
 CC_SRC_WASM := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_WASM)
 
@@ -298,6 +312,10 @@ cc_src_x86-64      := $(CC_SRC_X64)
 cc_src_arm64       := $(CC_SRC_A64)
 cc_src_arm64-macho := $(CC_SRC_A64)
 cc_src_rv          := $(CC_SRC_RV)
+cc_src_rv64        := $(CC_SRC_RV64)
+cc_src_arm32       := $(CC_SRC_ARM32)
+cc_src_thumb2      := $(CC_SRC_ARM32)
+cc_src_tms9995     := $(CC_SRC_TMS9995)
 cc_src_mips        := $(CC_SRC_MIPS)
 cc_src_mips-sf     := $(CC_SRC_MIPS)
 cc_src_wasm        := $(CC_SRC_WASM)
@@ -305,6 +323,12 @@ cc_flags_x86-64      := -DX86_BITS=64 -DSKJ_LP64=1 -DCC_PSABI -DCC_STRUCT_ABI $(
 cc_flags_arm64       := -DSKJ_LP64=1 -DCC_PSABI -DCC_ARM64 $(SKJ_INC_DEF) -Icc -Icpp -Iir
 cc_flags_arm64-macho := -DSKJ_LP64=1 -DCC_PSABI -DCC_ARM64 -DSKJ_DARWIN $(SKJ_INC_DEF) -Icc -Icpp -Iir
 cc_flags_rv          := -DCC_RISCV $(SKJ_INC_DEF) -Icc -Icpp -Iir
+cc_flags_rv64        := -DCC_RISCV64 -DSKJ_LP64=1 $(SKJ_INC_DEF) -Icc -Icpp -Iir
+cc_flags_arm32       := -DCC_ARM32 $(SKJ_INC_DEF) -Icc -Icpp -Iir -Ibackend
+cc_flags_tms9995     := -DCC_TMS9995 $(SKJ_INC_DEF) -Icc -Icpp -Iir -Ibackend
+# skj-cc-thumb2 is the arm32 backend in its Thumb-2 encoding mode (same ABI and
+# regalloc), defaulting to -mthumb so the test harness needs no extra flag.
+cc_flags_thumb2      := -DCC_ARM32 -DA32_DEFAULT_THUMB=1 $(SKJ_INC_DEF) -Icc -Icpp -Iir -Ibackend
 cc_flags_mips        := -DCC_MIPS $(SKJ_INC_DEF) -Icc -Icpp -Iir
 cc_flags_mips-sf     := -DCC_MIPS -DMIPS_SOFTFLOAT $(SKJ_INC_DEF) -Icc -Icpp -Iir
 cc_flags_wasm        := -DCC_WASM $(SKJ_INC_DEF) -Icc -Icpp -Iir -Ibackend -Iwasm
@@ -1211,6 +1235,24 @@ build/skj-kpc-cf: $(HOST_PC) tests/pascal_kpcom_host.c build/pascal_rt_host.o $(
 	    build/kpcom-cf-fe.o tests/pascal_kpcom_host.c build/pascal_rt_host.o \
 	    kobold/kpbuild.c kobold/kpb_fe.c kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c kobold/kpm_write.c \
 	    $(IR_SRC) $(BE_CF) -lm -o $@
+
+## skj-kpc-tms9995: the single-step Kobold compiler for the 16-bit TMS9995.
+## HOST_PC compiles kpcom.pas with KP_TARGET_TMS9995, so the module it emits
+## stamps `.target tms9995` (PtrBytes 2, base int 2) and binds to the TMS9995
+## backend.  The whole C side is built -DCC_TMS9995 so the linked backend selects
+## its narrow-ISA paths and ir/promote.c + ir/ir.c enable the wide_bits handling
+## the *64 family needs there (a 32-bit `integer` is a register pair, wide_bits 0).
+## The front-end object is host-native like every other skj-kpc.
+build/skj-kpc-tms9995: $(HOST_PC) tests/pascal_kpcom_host.c build/pascal_rt_host.o $(KPCOM_SRCS) \
+                    kobold/kpbuild.c kobold/kpb_fe.c kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c \
+                    kobold/kpm_write.c $(IR_SRC) $(BE_TMS9995) \
+                    kobold/kpbuild.h kobold/kpm.h kobold/kp_aot.h $(HOST_ASM_DEP) | build
+	$(HOST_PC) -d KOBOLD -d KP_TARGET_TMS9995 -d KP_ONESTEP -o build/kpcom-tms9995-fe.s $(KPCOM_SRC_PAS)
+	$(call host_assemble,build/kpcom-tms9995-fe.s,build/kpcom-tms9995-fe.o)
+	$(CC) $(CFLAGS) $(HOST_NO_PIE) -DCC_TMS9995 -DSKJ_KPM_ARCH='"tms9995"' -Iir -Ibackend -Ikobold \
+	    build/kpcom-tms9995-fe.o tests/pascal_kpcom_host.c build/pascal_rt_host.o \
+	    kobold/kpbuild.c kobold/kpb_fe.c kobold/kpb_native.c kobold/kp_aot.c kobold/kpm.c kobold/kpm_write.c \
+	    $(IR_SRC) $(BE_TMS9995) -lm -o $@
 
 ## skj-kpc-mips: the single-step Kobold compiler for the MIPS / PlayStation
 ## target.  HOST_PC compiles kpcom.pas with KP_TARGET_MIPS, so the modules it
@@ -3136,8 +3178,32 @@ build/skj-run: $(EMU_SRC) $(EMU_HDR) dwarf/dwread.h build/version.h | build
 ## cwasm: a compact WASM 1.0 interpreter with a stdio WASI subset, built as a
 ## standalone command-line runtime.  It is a second, independent runtime for the
 ## WASM the toolkit emits, used to cross-check wasmtime (see check-cwasm).
+## cwasm is vendored unchanged from its own tree and uses GCC/Clang computed-goto
+## dispatch, which -Wpedantic rejects as a GNU extension.  Compile it with the
+## rest of Skjegg's warning set but without -Wpedantic, so emu/cwasm.c stays
+## byte-identical and re-syncable.  The portable switch dispatch is still there
+## under -DCWASM_SWITCH_DISPATCH if a build ever needs it.
 build/cwasm: emu/cwasm.c emu/cwasm.h | build
-	$(CC) $(CFLAGS) -DSTAND_ALONE -Iemu -o $@ emu/cwasm.c -lm
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wno-unused-parameter -DSTAND_ALONE -Iemu -o $@ emu/cwasm.c -lm
+
+## tms9995: a freestanding program runner for the TMS9995 backend, the way
+## qemu-user runs the hosted targets.  It wraps the vendored TMS9900/TMS9995
+## CPU core (emu/tms9900.h) in 64 KiB of RAM, loads a flat image, and runs it
+## to an IDLE halt; the machine model and I/O-port ABI are documented at the
+## head of emu/tms9995.c and shared with runtime/start_tms9995.S.
+build/tms9995: emu/tms9995.c emu/tms9900.h | build
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wno-unused-parameter -Iemu -o $@ emu/tms9995.c
+
+## test-tms9900 / fuzz-tms9900: blep8's own CPU-core suites, vendored alongside
+## the core they exercise (emu/tms9900.h).  test_tms9900.c is a deterministic unit
+## suite; fuzz_tms9900.c differential-tests the core against an independent model.
+## They validate the vendored core itself (the toolkit's test suites exercise it
+## only through generated code), so they catch a bad re-vendor at the source.
+build/test-tms9900: emu/test_tms9900.c emu/tms9900.h | build
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-unused-parameter -Iemu -o $@ emu/test_tms9900.c
+
+build/fuzz-tms9900: emu/fuzz_tms9900.c emu/tms9900.h | build
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-unused-parameter -Iemu -o $@ emu/fuzz_tms9900.c
 
 ## floatcmp: a bitwise comparator for two textual IEEE values, used by the cwasm
 ## fuzz lane to compare float results that the two runtimes format differently.
@@ -3545,6 +3611,13 @@ AS_SRC := as/main.c as/asm_lex.c as/asm_obj.c as/parse.c as/encode.c as/elf.c \
 
 build/skj-as: $(AS_SRC) as/as.h as/asm_lex.h as/asm_obj.h dwarf/dwarf.h | build
 	$(CC) $(CFLAGS) -Ias -Iir -Idwarf -o $@ $(AS_SRC)
+
+## TMS9900/TMS9995 bring-up assembler: a standalone tool that reads the GAS
+## subset the TMS9995 backend emits and writes a flat image (assembler and
+## linker in one, like the early WASM path). A proper ELF skj-as-tms9995 and
+## skj-ld-tms9995 come later in Phase E4.
+build/skj-as-tms9995: as/tms9995_asm.c | build
+	$(CC) -std=c99 -O2 -Wall -Wextra -Wno-unused-parameter -o $@ as/tms9995_asm.c
 
 ## RISC-V RV32 assembler (shares the lexer + object helpers with skj-as)
 AS_RV_SRC := as/rv_main.c as/asm_lex.c as/asm_obj.c as/rv_parse.c \
@@ -6076,6 +6149,11 @@ pc_flags_mips := -DMIPS_SOFTFLOAT -DSKJ_KPM_ARCH='"mips"' -Ipascal -Iir -Ibacken
 ## is target-specific here.
 pc_src_wasm   := $(PC_FE) $(IR_SRC) $(BE_WASM)
 pc_flags_wasm := -DCC_WASM -Ipascal -Iir -Ibackend -Iwasm
+## The 16-bit TMS9995 Pascal compiler (skj-pc-tms9995): the shared front end over
+## the stack-ABI TMS9995 backend, the counterpart of skj-cc-tms9995. CC_TMS9995
+## makes target.h derive the 16-bit ILP16 big-endian profile.
+pc_src_tms9995   := $(PC_FE) $(IR_SRC) $(BE_TMS9995)
+pc_flags_tms9995 := -DCC_TMS9995 -Ipascal -Iir -Ibackend
 
 build/skj-pc-%: $$(pc_src_$$*) pascal/pascal.h ir/ir.h ir/target.h $(wildcard backend/*.h) | build
 	$(CC) $(CFLAGS) $(pc_flags_$*) -o $@ $(pc_src_$*)
@@ -8830,6 +8908,393 @@ PHONY += check-cc-rv
 check-cc-rv: build/skj-cc-rv build/rv/start.o build/rv/va_rv.o
 	$(call run_cc_suite,$(CURDIR)/build/skj-cc-rv,$(RV_AS) -march=rv32imfd_zfh -mabi=ilp32 -o,$(RV_LD) -m elf32lriscv -o,$(QEMU_RV),$(CURDIR)/build/rv/start.o,$(CURDIR)/build/rv/va_rv.o,$(CURDIR)/build/cc-rv,$(RV_EXCLUDE))
 
+## RISC-V RV64 (LP64) C suite.  A dedicated LP64 backend (skj-cc-rv64),
+## assembled and linked with the GNU riscv64 toolchain targeting rv64imfd_zfh /
+## lp64d and run under qemu-riscv64.  The freestanding crt (start_rv64.S) and
+## the LP64 va helper (va_rv64.c) are the only linked runtime, as on rv32.
+RV64_AS ?= riscv64-linux-gnu-as
+RV64_LD ?= riscv64-linux-gnu-ld
+QEMU_RV64 ?= qemu-riscv64
+RV64_AS_ARCH ?= -march=rv64imfd_zfh -mabi=lp64d
+
+build/rv64:
+	@mkdir -p build/rv64
+
+build/rv64/start.o: runtime/start_rv64.S | build/rv64
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+
+build/rv64/va_rv64.s: runtime/va_rv64.c build/skj-cc-rv64 | build/rv64
+	./build/skj-cc-rv64 -o $@ $<
+
+build/rv64/va_rv64.o: build/rv64/va_rv64.s | build/rv64
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+
+PHONY += check-cc-rv64
+check-cc-rv64: build/skj-cc-rv64 build/rv64/start.o build/rv64/va_rv64.o
+	$(call run_cc_suite,$(CURDIR)/build/skj-cc-rv64,$(RV64_AS) $(RV64_AS_ARCH) -o,$(RV64_LD) -m elf64lriscv -o,$(QEMU_RV64),$(CURDIR)/build/rv64/start.o,$(CURDIR)/build/rv64/va_rv64.o,$(CURDIR)/build/cc-rv64,$(RV64_EXCLUDE))
+
+## RV64 IR-builder integration tests: the same self-checking i64 / unsigned-ops
+## / FPU drivers the other backends run, built against the rv64 backend
+## (BE_RV64, LP64), assembled and linked with the GNU riscv64 toolchain and run
+## under qemu-riscv64.  These exercise the selector directly at the IR level,
+## independent of the C front end.
+I64_TEST_RV64_SRC := tests/test_i64.c $(IR_SRC) $(BE_RV64)
+OPS_TEST_RV64_SRC := tests/test_ops.c $(IR_SRC) $(BE_RV64)
+FPU_TEST_RV64_SRC := tests/test_fpu.c $(IR_SRC) $(BE_RV64)
+RV64_TEST_FLAGS := -DCC_RISCV64 -DSKJ_LP64=1 -Iir -Ibackend
+
+build/test_i64_rv64: $(I64_TEST_RV64_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(RV64_TEST_FLAGS) -o $@ $(I64_TEST_RV64_SRC)
+
+build/rv64/i64_test.s: build/test_i64_rv64 | build/rv64
+	./build/test_i64_rv64 -o $@
+
+build/rv64/i64_test.o: build/rv64/i64_test.s
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+
+build/rv64/i64_test: build/rv64/i64_test.o build/rv64/start.o
+	$(RV64_LD) -m elf64lriscv -o $@ build/rv64/start.o $<
+
+PHONY += test-i64-rv64
+test-i64-rv64: build/rv64/i64_test
+	@echo "Running I64 test under qemu-riscv64..."
+	@$(QEMU_RV64) ./build/rv64/i64_test && echo "PASS: i64_test (RV64)" || (echo "FAIL: i64_test (RV64)"; exit 1)
+
+build/test_ops_rv64: $(OPS_TEST_RV64_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(RV64_TEST_FLAGS) -o $@ $(OPS_TEST_RV64_SRC)
+
+build/rv64/ops_test.s: build/test_ops_rv64 | build/rv64
+	./build/test_ops_rv64 -o $@
+
+build/rv64/ops_test.o: build/rv64/ops_test.s
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+
+build/rv64/ops_test: build/rv64/ops_test.o build/rv64/start.o
+	$(RV64_LD) -m elf64lriscv -o $@ build/rv64/start.o $<
+
+PHONY += test-ops-rv64
+test-ops-rv64: build/rv64/ops_test
+	@echo "Running unsigned-ops test under qemu-riscv64..."
+	@$(QEMU_RV64) ./build/rv64/ops_test && echo "PASS: ops_test (RV64)" || (echo "FAIL: ops_test (RV64)"; exit 1)
+
+build/test_fpu_rv64: $(FPU_TEST_RV64_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(RV64_TEST_FLAGS) -o $@ $(FPU_TEST_RV64_SRC)
+
+build/rv64/fpu_test.s: build/test_fpu_rv64 | build/rv64
+	./build/test_fpu_rv64 -o $@
+
+build/rv64/fpu_test.o: build/rv64/fpu_test.s
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+
+build/rv64/fpu_test: build/rv64/fpu_test.o build/rv64/start.o
+	$(RV64_LD) -m elf64lriscv -o $@ build/rv64/start.o $<
+
+PHONY += test-fpu-rv64
+test-fpu-rv64: build/rv64/fpu_test
+	@echo "Running FPU test under qemu-riscv64..."
+	@$(QEMU_RV64) ./build/rv64/fpu_test && echo "PASS: fpu_test (RV64)" || (echo "FAIL: fpu_test (RV64)"; exit 1)
+
+## ARMv7-A (ILP32) integration tests: the IR-builder harnesses link the arm32
+## backend natively, emit GAS, and the GNU arm toolchain assembles and links
+## them against the freestanding crt to run under qemu-arm.
+I64_TEST_ARM32_SRC := tests/test_i64.c $(IR_SRC) $(BE_ARM32)
+OPS_TEST_ARM32_SRC := tests/test_ops.c $(IR_SRC) $(BE_ARM32)
+FPU_TEST_ARM32_SRC := tests/test_fpu.c $(IR_SRC) $(BE_ARM32)
+ARM32_TEST_FLAGS := -DCC_ARM32 -Iir -Ibackend
+
+build/test_i64_arm32: $(I64_TEST_ARM32_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(ARM32_TEST_FLAGS) -o $@ $(I64_TEST_ARM32_SRC)
+
+build/arm32/i64_test.s: build/test_i64_arm32 | build/arm32
+	./build/test_i64_arm32 -o $@
+
+build/arm32/i64_test.o: build/arm32/i64_test.s
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+
+build/arm32/i64_test: build/arm32/i64_test.o build/arm32/start.o
+	$(ARM32_LD) -o $@ build/arm32/start.o $<
+
+PHONY += test-i64-arm32
+test-i64-arm32: build/arm32/i64_test
+	@echo "Running I64 test under qemu-arm..."
+	@$(QEMU_ARM) ./build/arm32/i64_test && echo "PASS: i64_test (ARM32)" || (echo "FAIL: i64_test (ARM32)"; exit 1)
+
+build/test_ops_arm32: $(OPS_TEST_ARM32_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(ARM32_TEST_FLAGS) -o $@ $(OPS_TEST_ARM32_SRC)
+
+build/arm32/ops_test.s: build/test_ops_arm32 | build/arm32
+	./build/test_ops_arm32 -o $@
+
+build/arm32/ops_test.o: build/arm32/ops_test.s
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+
+build/arm32/ops_test: build/arm32/ops_test.o build/arm32/start.o
+	$(ARM32_LD) -o $@ build/arm32/start.o $<
+
+PHONY += test-ops-arm32
+test-ops-arm32: build/arm32/ops_test
+	@echo "Running unsigned-ops test under qemu-arm..."
+	@$(QEMU_ARM) ./build/arm32/ops_test && echo "PASS: ops_test (ARM32)" || (echo "FAIL: ops_test (ARM32)"; exit 1)
+
+build/test_fpu_arm32: $(FPU_TEST_ARM32_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(ARM32_TEST_FLAGS) -o $@ $(FPU_TEST_ARM32_SRC)
+
+build/arm32/fpu_test.s: build/test_fpu_arm32 | build/arm32
+	./build/test_fpu_arm32 -o $@
+
+build/arm32/fpu_test.o: build/arm32/fpu_test.s
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+
+build/arm32/fpu_test: build/arm32/fpu_test.o build/arm32/start.o
+	$(ARM32_LD) -o $@ build/arm32/start.o $<
+
+PHONY += test-fpu-arm32
+test-fpu-arm32: build/arm32/fpu_test
+	@echo "Running FPU test under qemu-arm..."
+	@$(QEMU_ARM) ./build/arm32/fpu_test && echo "PASS: fpu_test (ARM32)" || (echo "FAIL: fpu_test (ARM32)"; exit 1)
+
+## The same integration harnesses in the Thumb-2 encoding mode: the harness is
+## built with A32_DEFAULT_THUMB so it flips the backend to Thumb before
+## target_emit, assembled with -mthumb, and linked to the (ARM) crt by
+## interworking, run under qemu-arm.
+THUMB2_TEST_FLAGS := -DCC_ARM32 -DA32_DEFAULT_THUMB=1 -Iir -Ibackend
+
+build/test_i64_thumb2: $(I64_TEST_ARM32_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(THUMB2_TEST_FLAGS) -o $@ $(I64_TEST_ARM32_SRC)
+build/thumb2/i64_test.s: build/test_i64_thumb2 | build/thumb2
+	./build/test_i64_thumb2 -o $@
+build/thumb2/i64_test.o: build/thumb2/i64_test.s
+	$(ARM32_AS) $(THUMB2_AS_ARCH) -o $@ $<
+build/thumb2/i64_test: build/thumb2/i64_test.o build/arm32/start.o
+	$(ARM32_LD) -o $@ build/arm32/start.o $<
+PHONY += test-i64-thumb2
+test-i64-thumb2: build/thumb2/i64_test
+	@echo "Running I64 test under qemu-arm (Thumb-2)..."
+	@$(QEMU_ARM) ./build/thumb2/i64_test && echo "PASS: i64_test (Thumb-2)" || (echo "FAIL: i64_test (Thumb-2)"; exit 1)
+
+build/test_ops_thumb2: $(OPS_TEST_ARM32_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(THUMB2_TEST_FLAGS) -o $@ $(OPS_TEST_ARM32_SRC)
+build/thumb2/ops_test.s: build/test_ops_thumb2 | build/thumb2
+	./build/test_ops_thumb2 -o $@
+build/thumb2/ops_test.o: build/thumb2/ops_test.s
+	$(ARM32_AS) $(THUMB2_AS_ARCH) -o $@ $<
+build/thumb2/ops_test: build/thumb2/ops_test.o build/arm32/start.o
+	$(ARM32_LD) -o $@ build/arm32/start.o $<
+PHONY += test-ops-thumb2
+test-ops-thumb2: build/thumb2/ops_test
+	@echo "Running unsigned-ops test under qemu-arm (Thumb-2)..."
+	@$(QEMU_ARM) ./build/thumb2/ops_test && echo "PASS: ops_test (Thumb-2)" || (echo "FAIL: ops_test (Thumb-2)"; exit 1)
+
+build/test_fpu_thumb2: $(FPU_TEST_ARM32_SRC) ir/ir.h ir/target.h | build
+	$(CC) $(CFLAGS) $(THUMB2_TEST_FLAGS) -o $@ $(FPU_TEST_ARM32_SRC)
+build/thumb2/fpu_test.s: build/test_fpu_thumb2 | build/thumb2
+	./build/test_fpu_thumb2 -o $@
+build/thumb2/fpu_test.o: build/thumb2/fpu_test.s
+	$(ARM32_AS) $(THUMB2_AS_ARCH) -o $@ $<
+build/thumb2/fpu_test: build/thumb2/fpu_test.o build/arm32/start.o
+	$(ARM32_LD) -o $@ build/arm32/start.o $<
+PHONY += test-fpu-thumb2
+test-fpu-thumb2: build/thumb2/fpu_test
+	@echo "Running FPU test under qemu-arm (Thumb-2)..."
+	@$(QEMU_ARM) ./build/thumb2/fpu_test && echo "PASS: fpu_test (Thumb-2)" || (echo "FAIL: fpu_test (Thumb-2)"; exit 1)
+
+## ARMv7-A (ILP32, EABI, hard-float) C suite.  A from-scratch backend
+## (skj-cc-arm32), assembled and linked with the GNU arm-linux-gnueabihf
+## toolchain targeting armv7ve (idiv) + vfpv3-d16 / hard float, run under
+## qemu-arm.  The freestanding crt (start_arm32.S) and the ILP32 va helper
+## (va_arm32.c) are the only linked runtime, as on rv32.
+ARM32_AS   ?= arm-linux-gnueabihf-as
+ARM32_LD   ?= arm-linux-gnueabihf-ld
+QEMU_ARM   ?= qemu-arm
+ARM32_AS_ARCH ?= -march=armv7ve -mfpu=vfpv4-d16 -mfloat-abi=hard
+## The backend varargs test and the interrupt/inline-asm tests (RISC-V-shaped
+## asm register table not yet ported) are excluded for now.
+ARM32_EXCLUDE := $(VARARGS_EXCLUDE) \
+                 cc_t126_interrupt cc_t127_interrupt_param \
+                 cc_t077_inline_asm cc_t120_naked cc_t121_asm_constraints \
+                 cc_t125_asm_mem
+
+build/arm32:
+	@mkdir -p build/arm32
+
+build/arm32/start.o: runtime/start_arm32.S | build/arm32
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+
+build/arm32/va_arm32.s: runtime/va_arm32.c build/skj-cc-arm32 | build/arm32
+	./build/skj-cc-arm32 -o $@ $<
+
+build/arm32/va_arm32.o: build/arm32/va_arm32.s | build/arm32
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+
+PHONY += check-cc-arm32
+check-cc-arm32: build/skj-cc-arm32 build/arm32/start.o build/arm32/va_arm32.o
+	$(call run_cc_suite,$(CURDIR)/build/skj-cc-arm32,$(ARM32_AS) $(ARM32_AS_ARCH) -o,$(ARM32_LD) -o,$(QEMU_ARM),$(CURDIR)/build/arm32/start.o,$(CURDIR)/build/arm32/va_arm32.o,$(CURDIR)/build/cc-arm32,$(ARM32_EXCLUDE))
+
+## The same C suite in the Thumb-2 (T32) encoding mode: skj-cc-thumb2 emits the
+## same ABI and register allocation as skj-cc-arm32 but in Thumb, assembled with
+## -mthumb.  The freestanding crt stays ARM (start_arm32.S); the GNU linker
+## interworks the Thumb C code to it through bl/blx veneers, so no separate
+## Thumb runtime is needed.  Run under qemu-arm on an ARMv7-A core that supports
+## Thumb-2 (the ARMv7-M bare-metal harness is a later step).
+THUMB2_AS_ARCH := -march=armv7ve -mthumb -mfpu=vfpv4-d16 -mfloat-abi=hard
+
+build/thumb2:
+	@mkdir -p build/thumb2
+
+build/thumb2/va.s: runtime/va_arm32.c build/skj-cc-thumb2 | build/thumb2
+	./build/skj-cc-thumb2 -o $@ $<
+
+build/thumb2/va.o: build/thumb2/va.s | build/thumb2
+	$(ARM32_AS) $(THUMB2_AS_ARCH) -o $@ $<
+
+PHONY += check-cc-thumb2
+check-cc-thumb2: build/skj-cc-thumb2 build/arm32/start.o build/thumb2/va.o
+	$(call run_cc_suite,$(CURDIR)/build/skj-cc-thumb2,$(ARM32_AS) $(THUMB2_AS_ARCH) -o,$(ARM32_LD) -o,$(QEMU_ARM),$(CURDIR)/build/arm32/start.o,$(CURDIR)/build/thumb2/va.o,$(CURDIR)/build/cc-thumb2,$(ARM32_EXCLUDE))
+
+## The C suite on the 16-bit TMS9995, through its own flat-image toolchain and
+## the in-tree interpreter (tests/run-cc-tms9995.sh, not run_cc_suite, since the
+## assembler is also the linker and the runner is not qemu).  The integer core
+## is covered; the excluded tests need features not yet lowered on this first
+## sub-32-bit target. Integer core, 32-bit long, 64-bit long long, and
+## soft-float (float/double) all work now; these are the remaining gaps, listed
+## below in the order the tokens are grouped. Feature gaps still to close:
+##   - memory-limited soft-float (not codegen gaps): the double library is about
+##     53 KiB, so a program that also needs more does not fit below 0xF000 with
+##     the 4 KiB stack. t117 (chained float assigns) overflows by a few bytes,
+##     t072/t074/t102 (by-value structs of double or long long) pull in the full
+##     double chain and overflow too, and _Float16 (t059) is out of scope here
+##     entirely: it computes through the full f64 chain plus the half-conversion
+##     helpers, which even a tiny program cannot fit
+##   - t071 varargs: uses the x86-64 __builtin_va_arg_* accessors and is excluded
+##     on every target (the portable <stdarg.h> coverage is t081, which passes)
+##   - t125 asm_mem: an extended-asm memory operand; the full operand-constraint
+##     machinery is not ported here (deferred on arm32 for the same reason)
+## Aggregate/designated/compound and symbol-addend initializers (t061, t062,
+## t063, t092, t093, t096, t109, t115) all pass now: globals are word-aligned,
+## aggregate byte images and scalar addends emit, and a partial array
+## zero-fills to size.
+## By-value struct arguments and returns work now (t049, t075, t083, t097): a
+## struct is passed as its 2-byte words on the stack and read back from a
+## struct-sized parameter slot.
+## C varargs work now (t081): IR_VA_START points past the named params and the
+## va_tms9995 helper walks the stack.  _Bool and char/short arguments work now
+## (t103): a sub-word scalar local is offset to the value byte of its word slot.
+## Inline asm (t077 nop), naked functions (t120), and GNU alias (t124) work now.
+## Permanently target-inappropriate (NOT pending work): their expected values
+## assume a 32-bit int, or that a pointer is as wide as a long, neither true on
+## this 16-bit model (t020 sizeof, t064 ptr==long, t065 size_t==ptr, t067
+## alignof, t104 _Static_assert(sizeof(int)==4), t122 packed layout, t080 a
+## union holding 0x12345678 in an int, t112 sizeof(int)==4, t100 and t101 pass
+## the anonymous-member access but assert 32-bit field offsets, t066 asserts
+## sizeof(bitfield struct)==4, t078 and t087 accumulate past INT16_MAX, t079
+## asserts unsigned int is 32-bit).  The listed features themselves pass.
+TMS9995_EXCLUDE := \
+    cc_t059_float16 cc_t117_chained_float_assign \
+    cc_t072_struct_byval cc_t074_hfa cc_t102_mips_aligned_struct \
+    cc_t071_varargs cc_t125_asm_mem \
+    cc_t020_sizeof cc_t064_pointers cc_t065_long_types cc_t067_alignof \
+    cc_t104_static_assert cc_t122_packed \
+    cc_t080_nested_local_init cc_t112_sizeof_static_init \
+    cc_t100_anon_member_sibling cc_t101_anon_member_access \
+    cc_t066_bitfields cc_t078_large_frame cc_t087_narrowing_cast \
+    cc_t079_int_conversions
+
+PHONY += check-cc-tms9995
+check-cc-tms9995: build/skj-cc-tms9995 build/skj-as-tms9995 build/tms9995
+	@CCBIN="$(CURDIR)/build/skj-cc-tms9995" ASM="$(CURDIR)/build/skj-as-tms9995" \
+	 START="$(CURDIR)/runtime/start_tms9995.S" EMU="$(CURDIR)/build/tms9995" \
+	 OUTDIR="$(CURDIR)/build/cc-tms9995" EXCLUDE="$(TMS9995_EXCLUDE)" \
+	 sh tests/run-cc-tms9995.sh
+
+## The Pascal suite on the 16-bit TMS9995 (tests/run-pc-tms9995.sh, the same
+## flat-image toolchain and interpreter as the C suite).  Integer, string,
+## record, array, set, control-flow, and true 64-bit Int64 programs all work;
+## Integer, LongInt and Cardinal are 16-bit here and Int64 is the 8-byte wide
+## type.  The excluded tests fall into four groups, in the order of the tokens
+## below.  None is a pending codegen gap on the working feature set.
+##   - memory-limited (image over 64 KiB): the whole runtime links into every
+##     flat image with no dead-code elimination, so the set runtime plus enough
+##     code (t052, t053, t079) or the ~53 KiB soft-float library (t225, t250,
+##     t253, t255) overflows the 0xF000 ceiling.  Reals are effectively out of
+##     scope on this target for the same reason; t245, t247 and t256 link only
+##     because their formatters are stubbed, so they print zero.
+##   - 16-bit integer range: the expected output assumes a 32-bit Integer, so a
+##     literal or an intermediate that exceeds the signed 16-bit range wraps
+##     (t012 is not here because its one 32-bit value now promotes to Int64).
+##     t073 and t075 want a 32-bit overflow trap, t119/t121/t146/t159/t170/t179
+##     use constants past 32767, t124 shifts 1 left by 16, t254 seeds a sentinel
+##     at 100000, and t105 and t106 hardcode 4-byte element and type sizes.
+##   - unsigned print: writeln of a Word or Cardinal expression whose value sets
+##     the top bit prints as signed (t108, t130); the front end has no
+##     expression-level signedness to route it to an unsigned formatter, and on
+##     a 32-bit target the wider container hides it.
+##   - file I/O: the flat target has no file system and one console stream, so
+##     open returns failure (t242, t243, t244, t252) and stderr is not separate
+##     from stdout (t237).
+PC_TMS9995_EXCLUDE := \
+    pascal_t052_set_basic pascal_t053_set_compare pascal_t079_set_char_ops \
+    pascal_t225_real pascal_t250_pi_real pascal_t253_read_real \
+    pascal_t255_random_real pascal_t245_mathfn_real pascal_t247_realfmt_real \
+    pascal_t256_filereal_real \
+    pascal_t073_overflow_add pascal_t075_overflow_disabled \
+    pascal_t105_move pascal_t106_sizeof pascal_t119_arithmetic \
+    pascal_t121_while_complex pascal_t124_shl_shr pascal_t146_str_builtin \
+    pascal_t159_repeat_simple pascal_t170_factorial pascal_t179_digit_sum \
+    pascal_t254_random \
+    pascal_t108_swap pascal_t130_byte_word \
+    pascal_t237_streams_hostio pascal_t242_textfile pascal_t243_untyped \
+    pascal_t244_typedfile pascal_t252_append
+
+PHONY += check-pc-tms9995
+check-pc-tms9995: build/skj-pc-tms9995 build/skj-cc-tms9995 build/skj-as-tms9995 build/tms9995
+	@PCBIN="$(CURDIR)/build/skj-pc-tms9995" CCBIN="$(CURDIR)/build/skj-cc-tms9995" \
+	 ASM="$(CURDIR)/build/skj-as-tms9995" EMU="$(CURDIR)/build/tms9995" \
+	 OUTDIR="$(CURDIR)/build/pc-tms9995" EXCLUDE="$(PC_TMS9995_EXCLUDE)" \
+	 sh tests/run-pc-tms9995.sh
+
+## The Kobold minimal-proof tier on the TMS9995: skj-kpc-tms9995 compiles each
+## tests/kp-tms9995/*.kp over the flat toolchain, the result runs on the
+## interpreter, and stdout must match the reference (captured from the Kobold
+## JIT / ColdFire).  Scope is integers (32-bit, carried as register pairs on this
+## 16-bit machine), strings, control flow, and recursion; the managed heap
+## (dynamic arrays, maps, coroutines) is a later tier.
+PHONY += check-kp-tms9995
+check-kp-tms9995: build/skj-kpc-tms9995 build/skj-cc-tms9995 build/skj-as-tms9995 build/tms9995
+	@KPCBIN="$(CURDIR)/build/skj-kpc-tms9995" CCBIN="$(CURDIR)/build/skj-cc-tms9995" \
+	 ASM="$(CURDIR)/build/skj-as-tms9995" EMU="$(CURDIR)/build/tms9995" \
+	 OUTDIR="$(CURDIR)/build/kp-tms9995" \
+	 sh tests/run-kp-tms9995.sh
+
+## Soft-float smoke test for the TMS9995: the C float/double operations lower to
+## runtime/softfloat.c helper calls (softfloat.c itself needs the 64-bit integer
+## helpers in soft64.c), compiled and linked entirely by the in-tree TMS9995
+## toolchain and run under the emulator. The test returns 42 on success.
+PHONY += test-fpu-tms9995
+test-fpu-tms9995: build/skj-cc-tms9995 build/skj-as-tms9995 build/tms9995
+	@mkdir -p build/cc-tms9995
+	@./build/skj-cc-tms9995 -o build/cc-tms9995/soft64.s runtime/soft64.c
+	@./build/skj-cc-tms9995 -o build/cc-tms9995/softfloat.s runtime/softfloat.c
+	@./build/skj-cc-tms9995 -o build/cc-tms9995/tms9995_fpu.s tests/tms9995_fpu.c
+	@./build/skj-as-tms9995 -o build/cc-tms9995/tms9995_fpu.bin \
+	 runtime/start_tms9995.S build/cc-tms9995/soft64.s \
+	 build/cc-tms9995/softfloat.s build/cc-tms9995/tms9995_fpu.s
+	@./build/tms9995 build/cc-tms9995/tms9995_fpu.bin; rc=$$?; \
+	 if [ $$rc -eq 42 ]; then echo "PASS: tms9995_fpu (soft-float, TMS9995)"; \
+	 else echo "FAIL: tms9995_fpu (exit $$rc, want 42)"; exit 1; fi
+
+## test-tms9900: run blep8's deterministic unit suite against the vendored CPU
+## core.  Fast and self-checking (prints "N checks, 0 failures", exit 0 on pass).
+PHONY += test-tms9900
+test-tms9900: build/test-tms9900
+	@./build/test-tms9900
+
+## test-tms9900-fuzz: a bounded differential-fuzz smoke of the CPU core against
+## the independent model in fuzz_tms9900.c.  Not in the gate (a prototype tool,
+## like check-cwasm-fuzz); raise the count for a longer soak.
+PHONY += test-tms9900-fuzz
+test-tms9900-fuzz: build/fuzz-tms9900
+	@./build/fuzz-tms9900 fuzz 20000
+
 ## The same C suite, but assembled and linked entirely by the in-tree RV32
 ## toolchain (skj-as-rv + skj-ld-rv) over a skj-assembled crt, run under
 ## qemu-riscv32.  This is the end-to-end check that skj-as-rv/skj-ld-rv can
@@ -11510,7 +11975,7 @@ test-help: $(addprefix build/,$(HELP_TOOLS))
 ## skj-jit-* and skj-kp-jit-*) live in check-emu-all, not here.  check-jit stays:
 ## it is the native host-arch (x86-64) JIT, the peer of check-kp-jit.
 PHONY += check-all
-check-all: check check-cc check-cc-x86-64 check-cc-arm64 check-cc-rv check-cpp \
+check-all: check check-cc check-cc-x86-64 check-cc-arm64 check-cc-rv check-cc-rv64 check-cc-arm32 check-cc-thumb2 check-cc-tms9995 check-pc-tms9995 check-kp-tms9995 check-cpp \
            test-pc-units-x86-64 \
            test-cc-cf-asm test-cc-rv-asm test-cc-x86-64-asm test-cc-arm64-asm \
            check-rv check-rv-bc check-x86-64 check-x86-64-bc check-arm64 check-arm64-bc \
@@ -11518,10 +11983,11 @@ check-all: check check-cc check-cc-x86-64 check-cc-arm64 check-cc-rv check-cpp \
            test-jit-trap \
            test-jit-arena test-fs \
            test-gc test-coro test-threads test-mips-sys \
-           test-fpu test-fpu-rv test-fpu-x86-64 test-fpu-arm64 \
+           test-fpu test-fpu-rv test-fpu-rv64 test-fpu-x86-64 test-fpu-arm64 test-fpu-arm32 test-fpu-thumb2 test-fpu-tms9995 \
+           test-tms9900 \
            test-f32-diff \
-           test-i64 test-i64-rv test-i64-x86-64 test-i64-arm64 \
-           test-ops test-ops-rv test-ops-x86-64 test-ops-arm64 \
+           test-i64 test-i64-rv test-i64-rv64 test-i64-x86-64 test-i64-arm64 test-i64-arm32 test-i64-thumb2 \
+           test-ops test-ops-rv test-ops-rv64 test-ops-x86-64 test-ops-arm64 test-ops-arm32 test-ops-thumb2 \
            test-threaded test-threaded-rv test-threaded-x86-64 test-threaded-arm64 \
            check-rvas check-x86-64as check-aarch64as test-ld-x86-64 test-ld-arm64 \
            test-cc-driver-x86-64 test-cc-driver-arm64 check-cc-rv-skj \

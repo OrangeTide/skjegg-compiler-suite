@@ -21,6 +21,7 @@
 #include "ir.h"
 #include "rv_mc.h"
 #include "rv_select.h"
+#include "wideops.h"
 
 #define NSAVED 11
 
@@ -1830,7 +1831,7 @@ emit_insn(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i, int *lbl,
         rv_mc_addi(m, SP, SP, -8);
         rv_mc_sw(m, blo, SP, 0);
         rv_mc_sw(m, i64_rs_hi(m, fn, i->b, 1), SP, 4);
-        rv_mc_call(m, "__muldi3");
+        rv_mc_call(m, skj_wideop_helper64(i->op));
         rv_mc_addi(m, SP, SP, 16);
         dlo = i64_rd_lo(fn, i->dst, 0);
         dhi = i64_rd_hi(fn, i->dst, 1);
@@ -1848,9 +1849,7 @@ emit_insn(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i, int *lbl,
            a0:a1 and a2:a3 pairs, the result in a0:a1), the same helpers the host
            binds for the JIT.  Sources are callee-saved or scratch, never a0-a3, so
            the argument pairs load without clobbering one another. */
-        const char *sym = i->op == IR_DIVS64 ? "__divdi3" :
-                          i->op == IR_DIVU64 ? "__udivdi3" :
-                          i->op == IR_MODS64 ? "__moddi3" : "__umoddi3";
+        const char *sym = skj_wideop_helper64(i->op);
         int alo = i64_rs_lo(m, fn, i->a, 0);
         int ahi = i64_rs_hi(m, fn, i->a, 1);
         int blo, bhi, dlo, dhi;
@@ -1960,7 +1959,7 @@ emit_insn(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i, int *lbl,
         rv_mc_sw(m, ahi, SP, 4);
         rv_mc_addi(m, SP, SP, -4);
         rv_mc_sw(m, sb, SP, 0);
-        rv_mc_call(m, "__ashldi3");
+        rv_mc_call(m, skj_wideop_helper64(i->op));
         rv_mc_addi(m, SP, SP, 12);
         dlo = i64_rd_lo(fn, i->dst, 0);
         dhi = i64_rd_hi(fn, i->dst, 1);
@@ -1983,7 +1982,7 @@ emit_insn(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i, int *lbl,
         rv_mc_sw(m, ahi, SP, 4);
         rv_mc_addi(m, SP, SP, -4);
         rv_mc_sw(m, sb, SP, 0);
-        rv_mc_call(m, "__ashrdi3");
+        rv_mc_call(m, skj_wideop_helper64(i->op));
         rv_mc_addi(m, SP, SP, 12);
         dlo = i64_rd_lo(fn, i->dst, 0);
         dhi = i64_rd_hi(fn, i->dst, 1);
@@ -2006,7 +2005,7 @@ emit_insn(struct rv_mc *m, struct ir_func *fn, struct ir_insn *i, int *lbl,
         rv_mc_sw(m, ahi, SP, 4);
         rv_mc_addi(m, SP, SP, -4);
         rv_mc_sw(m, sb, SP, 0);
-        rv_mc_call(m, "__lshrdi3");
+        rv_mc_call(m, skj_wideop_helper64(i->op));
         rv_mc_addi(m, SP, SP, 12);
         dlo = i64_rd_lo(fn, i->dst, 0);
         dhi = i64_rd_hi(fn, i->dst, 1);

@@ -29,9 +29,16 @@
  * like), which have nothing to do with the FPU and are always present.
  */
 
+/* u32 / s32 must be 32-bit.  On every target but the 16-bit TMS9995 an int is
+   32 bits; there it is 16, so the 32-bit types are long instead. */
+#if defined(__skj_tms9995__)
+typedef unsigned long u32;
+typedef long s32;
+#else
 typedef unsigned int u32;
-typedef unsigned long long u64;
 typedef int s32;
+#endif
+typedef unsigned long long u64;
 
 #define SIGBITS   52
 #define EXPMAX    0x7ff
@@ -614,12 +621,12 @@ __skj_fcmple(u32 a, u32 b)
 }
 
 u32
-__skj_si2f(int x)
+__skj_si2f(s32 x)
 {
     return __skj_truncdfsf2(__skj_si2d(x));
 }
 
-int
+s32
 __skj_f2si(u32 a)
 {
     return __skj_d2si(__skj_extendsfdf2(a));

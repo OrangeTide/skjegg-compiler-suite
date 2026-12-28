@@ -142,6 +142,8 @@ void kpbp_insn(const void *mnem, int dst, int a, int b, int64_t imm,
     free(y);
 }
 
+void kpbp_insn_wide(int bits) { kpb_insn_wide(bits); }
+
 int kpbp_asm(const void *args)
 {
     char *s = desc_dup(args);

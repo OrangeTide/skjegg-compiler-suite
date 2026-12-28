@@ -1,0 +1,13 @@
+program gcd;
+var x, y, t: integer;
+begin
+  x := 123456;
+  y := 7890;
+  while y <> 0 do
+  begin
+    t := x mod y;
+    x := y;
+    y := t;
+  end;
+  WriteLn('gcd = ', x);
+end.

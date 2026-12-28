@@ -1,0 +1,16 @@
+program realtest;
+{ Kobold `real` (IEEE 754 double) end to end on the 16-bit TMS9995: the four
+  arithmetic ops through the softfloat helpers, formatted with %g by io_write_real.
+  The soft-float library and the formatter dead-strip away when a program prints no
+  real, so this larger image is the exception.  (A float program stays under the
+  64 KiB ceiling; adding integer output or comparisons here would cross it, since
+  the managed-heap arena reserves 8 KiB of bss even when unused.) }
+var a, b: real;
+begin
+  a := 3.5;
+  b := 2.0;
+  WriteLn(a + b);
+  WriteLn(a - b);
+  WriteLn(a * b);
+  WriteLn(a / b);
+end.

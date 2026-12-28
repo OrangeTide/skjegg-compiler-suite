@@ -346,6 +346,8 @@ j_kpbp_insn(kp_gptr mnem, int dst, int a, int b, int64_t imm,
     free(y);
 }
 
+static void j_kpbp_insn_wide(int bits) { kpb_insn_wide(bits); }
+
 static int
 j_kpbp_asm(kp_gptr d)
 {
@@ -400,6 +402,7 @@ fe_bind_builder(struct kp_binding *binds, int *nbinds, int cap)
         { "kpbp_paramagg",     (void (*)(void))j_kpbp_paramagg },
         { "kpbp_retagg",       (void (*)(void))j_kpbp_retagg },
         { "kpbp_insn",         (void (*)(void))j_kpbp_insn },
+        { "kpbp_insn_wide",    (void (*)(void))j_kpbp_insn_wide },
         { "kpbp_asm",          (void (*)(void))j_kpbp_asm },
         { "kpbp_func_end",     (void (*)(void))j_kpbp_func_end },
         { "kpb_emit_native",   (void (*)(void))j_kpb_emit_native },

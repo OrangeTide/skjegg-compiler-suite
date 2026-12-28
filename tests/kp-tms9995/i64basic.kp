@@ -1,0 +1,16 @@
+program i64basic;
+{ Int64 is a distinct 64-bit integer on the 16-bit TMS9995: a four-word value
+  through the *64 opcodes, told apart from the 32-bit `integer` pair by wide_bits.
+  Every value here overflows 32 bits, so a correct run proves genuine 64-bit
+  arithmetic, not a truncated pair. }
+var x, y: int64;
+begin
+  x := 10000000000;
+  WriteLn(x);
+  y := x + 5000000000;
+  WriteLn(y);
+  WriteLn(x * 3);
+  WriteLn(0 - x);
+  WriteLn(x div 7);
+  WriteLn(x mod 7);
+end.

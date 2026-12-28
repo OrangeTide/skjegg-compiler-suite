@@ -1,0 +1,16 @@
+program mapstr;
+{ String-keyed map: keys are owned string handles compared by bytes. }
+var m: map[string] of integer;
+begin
+  m['hello'] := 10;
+  m['world'] := 20;
+  m['foo'] := 30;
+  WriteLn(Length(m));
+  WriteLn(m['hello']);
+  WriteLn(m['world']);
+  if 'foo' in m then WriteLn(1) else WriteLn(0);
+  if 'bar' in m then WriteLn(1) else WriteLn(0);
+  Delete(m, 'hello');
+  WriteLn(Length(m));
+  if 'hello' in m then WriteLn(1) else WriteLn(0);
+end.

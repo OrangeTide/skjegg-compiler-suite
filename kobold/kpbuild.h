@@ -63,6 +63,7 @@ void kpb_paramagg(int idx, int neb, int c0, int c1, int c2, int c3);
 void kpb_retagg(int neb, int c0, int c1, int c2, int c3);
 void kpb_insn(const char *mnem, int dst, int a, int b, long long imm,
               int slot, int label, int nargs, const char *sym);
+void kpb_insn_wide(int bits);
 void kpb_asm_basic(const char *tmpl);
 void kpb_asm_ext_begin(int nout, int nin, int vol);
 void kpb_asm_op(int role, const char *constraint, int temp, int size);

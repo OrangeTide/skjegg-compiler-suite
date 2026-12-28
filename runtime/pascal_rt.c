@@ -31,7 +31,15 @@ extern int write(int fd, const char *buf, int n);
 #define P_ALLOC(n) malloc((unsigned long)(n))
 #define P_FREE(p)  free(p)
 #else
-static char p_arena[1u << 20];
+/* The bump arena. The 16-bit TMS9995 has only 64 KiB of RAM for the whole
+   image, so its arena is a few KiB; the other freestanding targets have room
+   for a megabyte. */
+#ifdef __skj_tms9995__
+#define P_ARENA_SIZE (6u * 1024u)
+#else
+#define P_ARENA_SIZE (1u << 20)
+#endif
+static char p_arena[P_ARENA_SIZE];
 static unsigned long p_arena_used;
 static void *
 P_ALLOC(unsigned long n)
@@ -73,7 +81,10 @@ struct pstr {
     char bytes[1];
 };
 
-#define PSTR_HDR    16
+/* The header is the four scalar fields above; sizeof(int) tracks the target,
+   so this is 16 bytes with a 4-byte int and 8 on the 16-bit TMS9995, matching
+   the front end's PSTR_HDR and the offset of `bytes`. */
+#define PSTR_HDR    (4 * (int)sizeof(int))
 #define PSTR_KIND   1u
 #define PSTR_STATIC 0xffffffffu
 
@@ -720,7 +731,14 @@ __pascal_str_from_real(double v)
 int
 __pascal_round(double v)
 {
+#ifdef __skj_tms9995__
+    /* The 16-bit TMS9995 has no room for the soft-float library, so Real is
+       out of scope here; avoid the double-to-int helper this would pull in. */
+    (void)v;
+    return 0;
+#else
     return (int)v;
+#endif
 }
 
 double
@@ -748,15 +766,23 @@ double __pascal_arctan(double v) { return v; }
  * only, since the freestanding targets do not format reals).
  ****************************************************************/
 
-static unsigned int rnd_state = 0x2a3b4c5du;    /* fixed default seed */
+/* The xorshift generator is defined on a 32-bit word.  A plain unsigned int is
+   32 bits on every target but the 16-bit TMS9995, so the state is an unsigned
+   long (at least 32 bits everywhere) masked back to 32 bits after each step.
+   The mask is a no-op where the word is already 32 bits, so the sequence, and
+   the expected test output, is identical on every target. */
+#define RND_M32 0xFFFFFFFFUL
 
-static unsigned int
+static unsigned long rnd_state = 0x2a3b4c5dUL;  /* fixed default seed */
+
+static unsigned long
 rnd_u32(void)
 {
-    unsigned int x = rnd_state;
-    x ^= x << 13;
+    unsigned long x = rnd_state;
+    x ^= (x << 13) & RND_M32;
     x ^= x >> 17;
-    x ^= x << 5;
+    x ^= (x << 5) & RND_M32;
+    x &= RND_M32;
     rnd_state = x;
     return x;
 }
@@ -1889,7 +1915,7 @@ void
 __pascal_val_real(const void *s, double *result, int *code)
 {
     (void)s;
-    *result = 0;
+    *result = 0.0;      /* a double literal: no int-to-double conversion */
     *code = 1;
 }
 #endif

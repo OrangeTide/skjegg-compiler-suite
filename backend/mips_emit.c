@@ -41,6 +41,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "ir.h"
+#include "wideops.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -1997,7 +1998,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
         fprintf(out, "\tsw %s, 0($sp)\n", blo);
         fprintf(out, "\tsw %s, 4($sp)\n",
             i64_rs_hi(out, fn, i->b, 1));
-        fprintf(out, "\tjal __muldi3\n");
+        fprintf(out, "\tjal %s\n", skj_wideop_helper64(i->op));
         fprintf(out, "\taddiu $sp, $sp, 16\n");
         const char *dlo = i64_rd_lo(fn, i->dst, 0);
         const char *dhi = i64_rd_hi(fn, i->dst, 1);
@@ -2018,9 +2019,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
            $s0-$s7, so $a0-$a3 are free here. Each half is loaded and moved into
            its argument register in turn, so a reused spill scratch is consumed
            before the next load overwrites it. */
-        const char *sym = i->op == IR_DIVS64 ? "__divdi3" :
-                          i->op == IR_DIVU64 ? "__udivdi3" :
-                          i->op == IR_MODS64 ? "__moddi3" : "__umoddi3";
+        const char *sym = skj_wideop_helper64(i->op);
         const char *r;
         r = i64_rs_lo(out, fn, i->a, 0); fprintf(out, "\tmove $a0, %s\n", r);
         r = i64_rs_hi(out, fn, i->a, 0); fprintf(out, "\tmove $a1, %s\n", r);
@@ -2120,7 +2119,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
         const char *sb = rs(out, fn, i->b, 0);
         fprintf(out, "\taddiu $sp, $sp, -4\n");
         fprintf(out, "\tsw %s, 0($sp)\n", sb);
-        fprintf(out, "\tjal __ashldi3\n");
+        fprintf(out, "\tjal %s\n", skj_wideop_helper64(i->op));
         fprintf(out, "\taddiu $sp, $sp, 12\n");
         const char *dlo = i64_rd_lo(fn, i->dst, 0);
         const char *dhi = i64_rd_hi(fn, i->dst, 1);
@@ -2142,7 +2141,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
         const char *sb = rs(out, fn, i->b, 0);
         fprintf(out, "\taddiu $sp, $sp, -4\n");
         fprintf(out, "\tsw %s, 0($sp)\n", sb);
-        fprintf(out, "\tjal __ashrdi3\n");
+        fprintf(out, "\tjal %s\n", skj_wideop_helper64(i->op));
         fprintf(out, "\taddiu $sp, $sp, 12\n");
         const char *dlo = i64_rd_lo(fn, i->dst, 0);
         const char *dhi = i64_rd_hi(fn, i->dst, 1);
@@ -2164,7 +2163,7 @@ emit_insn(FILE *out, struct ir_func *fn, struct ir_insn *i)
         const char *sb = rs(out, fn, i->b, 0);
         fprintf(out, "\taddiu $sp, $sp, -4\n");
         fprintf(out, "\tsw %s, 0($sp)\n", sb);
-        fprintf(out, "\tjal __lshrdi3\n");
+        fprintf(out, "\tjal %s\n", skj_wideop_helper64(i->op));
         fprintf(out, "\taddiu $sp, $sp, 12\n");
         const char *dlo = i64_rd_lo(fn, i->dst, 0);
         const char *dhi = i64_rd_hi(fn, i->dst, 1);

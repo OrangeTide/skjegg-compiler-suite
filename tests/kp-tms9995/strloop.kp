@@ -1,0 +1,12 @@
+program strloop;
+{ A heavier ARC workout: build many short strings and drop them, so the arena
+  must be reused thousands of times over. }
+var s: string; i, total: integer;
+begin
+  total := 0;
+  for i := 1 to 1000 do begin
+    s := 'item' + 'x';
+    total := total + Length(s);
+  end;
+  WriteLn(total);
+end.

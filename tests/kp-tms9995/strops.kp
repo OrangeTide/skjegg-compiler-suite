@@ -1,0 +1,14 @@
+program strops;
+{ Concat, substring, search, and comparison over owned strings. }
+var a, b, c: string;
+begin
+  a := 'hello';
+  b := 'world';
+  c := a + ' ' + b;
+  WriteLn(c);
+  WriteLn(Length(c));
+  WriteLn(Copy(c, 7, 5));
+  WriteLn(Pos('o', c));
+  if a < b then WriteLn('less') else WriteLn('notless');
+  if a = 'hello' then WriteLn('eq') else WriteLn('neq');
+end.

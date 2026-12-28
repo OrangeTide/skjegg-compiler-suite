@@ -39,9 +39,11 @@ jobs:
       - uses: actions/checkout@v6
 
       # check-all spans every backend, so install every cross toolchain it
-      # touches (m68k, riscv64, aarch64, mipsel), the host binutils `as` for
-      # x86-64 (intel mode, via gcc/build-essential), and the full qemu-user set
-      # (m68k / riscv32 / i386 / x86_64 / aarch64 / mipsel).
+      # touches (m68k, riscv64, aarch64, mipsel, arm hard-float), the host
+      # binutils `as` for x86-64 (intel mode, via gcc/build-essential), and the
+      # full qemu-user set (m68k / riscv32 / i386 / x86_64 / aarch64 / mipsel /
+      # arm).  The TMS9995 tier assembles and runs entirely in-tree (skj-as-
+      # tms9995 + skj-run), so it needs no package.
       - name: Install cross toolchains and QEMU
         run: |
           sudo apt-get update
@@ -50,6 +52,7 @@ jobs:
             gcc-riscv64-linux-gnu binutils-riscv64-linux-gnu \
             gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-mipsel-linux-gnu binutils-mipsel-linux-gnu \
+            gcc-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
             qemu-user \
             llvm   # provides llvm-dwarfdump for the DWARF line-table tests
 

@@ -1,0 +1,17 @@
+program loops;
+var i, j, sum: integer;
+begin
+  sum := 0;
+  for i := 1 to 100 do
+    sum := sum + i;
+  WriteLn('triangular(100) = ', sum);
+  j := 0;
+  i := 1000000;
+  while i > 1 do
+  begin
+    i := i div 2;
+    j := j + 1;
+  end;
+  WriteLn('log2steps(1000000) = ', j);
+  if sum > 5000 then WriteLn('big') else WriteLn('small');
+end.

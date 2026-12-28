@@ -1,0 +1,15 @@
+program i64fact;
+{ A recursive factorial returning Int64: each step multiplies a 32-bit integer
+  counter (SEXTW64 widened) by the Int64 accumulator (MUL64).  fact(13) already
+  passes 2^32, so a correct 20! = 2432902008176640000 proves the whole chain stays
+  64-bit on the 16-bit machine. }
+function fact(n: integer): int64;
+begin
+  if n <= 1 then fact := 1
+  else fact := n * fact(n - 1);
+end;
+var i: integer;
+begin
+  for i := 1 to 20 do
+    WriteLn(fact(i));
+end.
