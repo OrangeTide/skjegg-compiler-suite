@@ -73,6 +73,9 @@ int   feof(FILE *stream);
 int   ferror(FILE *stream);
 void  clearerr(FILE *stream);
 
+/* The descriptor behind a stream (POSIX).  -1 for a memory stream. */
+int   fileno(FILE *stream);
+
 int   printf(const char *fmt, ...);
 int   fprintf(FILE *stream, const char *fmt, ...);
 int   vprintf(const char *fmt, va_list ap);

@@ -241,6 +241,12 @@ typedef struct guest {
                                    are the only host access: the unconfined ambient
                                    AT_FDCWD path is refused (see gfd_dir). A guest
                                    with no grant keeps the ambient default. */
+    int allow_ambient;          /* the host explicitly permits raw AT_FDCWD host
+                                   access for this guest. Fail-closed: 0 by default,
+                                   so a guest with no grant still cannot reach the
+                                   host filesystem. Set from run_opts.allow_ambient
+                                   (skj-run's dev default) and cleared whenever the
+                                   guest is confined. See gfd_dir. */
     int stdio[3];               /* host fds the sandbox's 0/1/2 dup from; default
                                    {0,1,2} (skj-run's own), but a host embedding
                                    the scheduler can bind them to a connection's
@@ -325,6 +331,12 @@ typedef struct run_opts {
     int stats;                  /* instruction count to stderr on exit */
     int quiet;
     int gdb_port;               /* >0: serve the GDB remote protocol on this port (RV32) */
+    int allow_ambient;          /* permit a guest WITHOUT grants to reach the host
+                                   filesystem through raw AT_FDCWD opens. 0 (the
+                                   default, and what an embedder like boris leaves it)
+                                   is fail-closed; skj-run sets it for local dev use.
+                                   A confined guest never gets ambient access either
+                                   way. */
 } run_opts;
 
 /* One installed mount recorded host-side, so a spawned child can inherit its

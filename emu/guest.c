@@ -529,17 +529,18 @@ gfd_entry(guest *g, uint32_t gfd)
     return &g->fdtab[gfd];
 }
 
-/* A guest dirfd -> host dirfd via *out.  AT_FDCWD passes straight through (it
- * names no table entry) only for an unconfined guest; once a grant is installed
- * the guest is confined to its capability mounts, so the ambient AT_FDCWD path
- * is refused here -- otherwise a hostile guest could reach any host path with a
- * raw openat(AT_FDCWD, "/abs", ...), bypassing the mounts entirely.  Returns 0,
- * or -1 on a bad index (or a refused ambient open in confined mode). */
+/* A guest dirfd -> host dirfd via *out.  AT_FDCWD names no table entry, so it
+ * can only mean the ambient host cwd.  That path is fail-closed: it is allowed
+ * only when the host explicitly opted this guest in (g->allow_ambient) and the
+ * guest is not confined to capability mounts.  Otherwise a guest could reach any
+ * host path with a raw openat(AT_FDCWD, "/abs", ...), bypassing the mounts --
+ * which, for an embedder like boris, means reaching data/muddb and the rest of
+ * the host tree.  Returns 0, or -1 on a bad index (or a refused ambient open). */
 static int
 gfd_dir(guest *g, uint32_t dirfd, int *out)
 {
     if ((int32_t)dirfd == GUEST_AT_FDCWD) {
-        if (g->confined)
+        if (g->confined || !g->allow_ambient)
             return -1;
         *out = GUEST_AT_FDCWD;
         return 0;
@@ -768,6 +769,11 @@ guest_install_mounts(guest *g, const char *elf_path, const run_opts *o,
     if (nrec)
         *nrec = 0;
 
+    /* Carry the host's ambient-access policy onto the guest. Fail-closed by
+     * default (an embedder like boris leaves it 0); a confined guest has it
+     * cleared below regardless. */
+    g->allow_ambient = o->allow_ambient;
+
     /* Resolve the launcher symbols with the resolver matching the root ELF's
      * class, so an LP64 root (x86-64, arm64) is handled as well as an ILP32 one
      * (rv, cf, mips).  Done before the zero-grant check because the always-on
@@ -795,11 +801,13 @@ guest_install_mounts(guest *g, const char *elf_path, const run_opts *o,
     }
 
     gfd_init(g);                        /* reserve 0/1/2 before any grant fd */
-    if (ngrants)
+    if (ngrants) {
         g->confined = 1;                /* real host grants: the capability mounts
                                            are the only host access; refuse ambient.
                                            proc: alone does not confine (it grants
                                            no host-fs access). */
+        g->allow_ambient = 0;           /* a confined guest never gets ambient. */
+    }
 
     for (i = 0; i < o->nmounts && installed < FS_MAX_MOUNTS; i++) {
         const char *spec = o->mounts[i];
@@ -1058,6 +1066,7 @@ guest_install_grants_mem(guest *g, const uint8_t *img, long imglen,
         return;                         /* the child links no fs/ table */
 
     g->confined = 1;                    /* inherited grants: confine like the parent */
+    g->allow_ambient = 0;               /* a confined child never gets ambient. */
     gfd_init(g);                        /* reserve 0/1/2 before any grant fd */
 
     for (i = 0; i < nin && installed < FS_MAX_MOUNTS; i++) {

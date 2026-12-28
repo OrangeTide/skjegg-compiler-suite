@@ -291,3 +291,10 @@ clearerr(FILE *f)
 {
     f->flags &= ~(F_EOF | F_ERR);
 }
+
+/* The descriptor behind a stream.  A memory stream has none, so -1. */
+int
+fileno(FILE *f)
+{
+    return f->flush ? -1 : f->fd;
+}

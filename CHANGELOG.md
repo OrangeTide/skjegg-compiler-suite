@@ -6,6 +6,39 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.82.0
+
+A packaging and hardening release. The freestanding Kobold tier, the in-guest
+compiler a VM host runs inside the sandbox, becomes something `vendor.sh` builds
+for a consumer rather than a build each consumer reconstructs by hand. The guest
+sandbox closes an ambient filesystem path for embedders, and the jsh shell demo
+moves to a reworked upstream.
+
+#### Added
+- `vendor.sh` builds the freestanding Kobold tier for the VM-host targets (RV32
+  and ColdFire). When the Kobold front end is selected together with a target's
+  in-tree toolchain, the generated Makefile builds the freestanding runtime
+  archive `libkpaot-<arch>-free.a` and the in-guest compiler `skj-kpc-<arch>.elf`,
+  the Kobold compiler itself compiled to run as a guest under `skj-run`. A
+  project embedding skjegg gets the in-guest compiler directly instead of
+  recreating its build.
+- Two C library additions: `off_t` in `<unistd.h>` (the `lseek` offset type) and
+  `fileno` in `<stdio.h>` (the descriptor behind a stream).
+
+#### Changed
+- The jsh shell demo under `examples/jsh` moves to upstream jsh 1.7.0: `$(( ))`
+  arithmetic with assignment, one output-capture seam across platforms, and a
+  reworked port layer that the upstream project now maintains for skjegg.
+
+#### Fixed
+- The guest sandbox is fail-closed for ambient `AT_FDCWD` opens. A guest given no
+  mount grant can no longer reach the host filesystem through a raw
+  `openat(AT_FDCWD, ...)`; `skj-run` keeps the previous open behavior as a
+  local-developer default, while a project that embeds the sandbox to run
+  untrusted guests gets the safe default.
+- `vendor.sh` shipped the Pascal front end without `pascal/unit.c`, so a vendored
+  `skj-pc` failed to link. The units source is now in the vendored source lists.
+
 ### 0.81.0
 
 skjegg grows a 16-bit tier and two more C backends, all reached through one

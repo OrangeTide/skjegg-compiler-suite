@@ -295,6 +295,10 @@ do_spawnv(proc *p, uint32_t desc)
      * child keeps the default: no mounts, console on 0/1/2 from gfd_init. */
     if (h) {
         proc *c = proc_from_handle(p->sched, (uint32_t)h);
+        if (c)
+            c->g.allow_ambient = p->g.allow_ambient; /* inherit the host policy;
+                                                        cleared if the child is
+                                                        confined below */
         if (c && (flags & SKJ_SPAWN_FLAG_SHARE_MOUNTS))
             guest_install_grants_mem(&c->g, buf, (long)image_len,
                                      p->grants, p->ngrants,

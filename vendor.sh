@@ -282,6 +282,37 @@ if [ "$has_sandbox" -eq 1 ] && [ "$has_libc" -eq 0 ]; then
     die "the sandbox feature confines the hosted libc, so it needs one: add cc, a backend, that backend's toolchain (as/ld) and ar (e.g. --frontend cc --with toolchain,runtime,sandbox)"
 fi
 
+# The freestanding Kobold tier: the in-guest compiler skj-kpc-<arch>.elf that a
+# VM host (boris, smolmoo, aldeby) runs under skj-run for in-world compilation.
+# It is not an opt-in feature; it is built for each VM-host arch (rv32, ColdFire)
+# whose whole in-tree toolchain is present whenever the Kobold front end is
+# selected, the way the host skj-kpc-<arch> already is.  drv_rv/drv_cf already
+# require cc + that backend's as/ld, which the freestanding runtime archive
+# (compiled by skj-cc-<arch>, assembled by skj-as-<arch>, linked by skj-ld-<arch>)
+# also needs, so the tier rides on those.  x86-64/arm64 have no freestanding tier.
+# The archive is built with skj-ar (it indexes the cross ELF the host ar may not),
+# so ar is required alongside cc and the backend toolchain.
+kpfree_rv=0 kpfree_cf=0
+if [ "$has_kp" -eq 1 ] && [ "$has_ar" -eq 1 ]; then
+    [ "$drv_rv" -eq 1 ] && kpfree_rv=1
+    [ "$drv_cf" -eq 1 ] && kpfree_cf=1
+fi
+if [ "$has_kp" -eq 1 ] && { [ "$has_rv" -eq 1 ] || [ "$has_cf" -eq 1 ]; } \
+   && [ "$kpfree_rv" -eq 0 ] && [ "$kpfree_cf" -eq 0 ]; then
+    printf 'note: the in-guest Kobold compiler (skj-kpc-<arch>.elf) needs cc, that target'"'"'s in-tree toolchain, and ar; add "--frontend cc --with toolchain,runtime" to build it\n' >&2
+fi
+has_kpfree=0
+[ $((kpfree_rv + kpfree_cf)) -gt 0 ] && has_kpfree=1
+
+# The freestanding Kobold archive pulls in the libc and fs/ sources even when the
+# consumer did not select the hosted libc or the sandbox, so widen the source
+# copies (the mk rules that build libc.a and the sandbox stay gated on their own
+# features; only the file copies widen).
+want_libc_src=$has_libc
+want_fs_src=$has_sandbox
+[ "$has_kpfree" -eq 1 ] && want_libc_src=1
+[ "$has_kpfree" -eq 1 ] && want_fs_src=1
+
 # ---- fetch ----
 
 command -v git >/dev/null || die "git is required"
@@ -421,7 +452,7 @@ fi
 # baked-in include dir, the coroutine context switch for each driver target, and
 # the 64-bit divide helpers (soft64.c, divide-only) the rv/mips libc needs for
 # 64-bit printf.  Archived into a per-target libc.a the driver links on demand.
-if [ "$has_libc" -eq 1 ]; then
+if [ "$want_libc_src" -eq 1 ]; then
     mkdir -p "$DEST/libc" "$DEST/include" "$DEST/include/sys" "$DEST/runtime"
     cp "$S"/libc/*.c "$S"/libc/*.h "$DEST/libc/"
     cp "$S"/include/*.h "$DEST/include/"
@@ -429,17 +460,24 @@ if [ "$has_libc" -eq 1 ]; then
     # rand.c draws on the shared fast generator in runtime/rng.c.
     cp "$S/runtime/rng.c" "$S/runtime/rng.h" "$DEST/runtime/"
     # setjmp/longjmp ride in libc.a (emit_libc_rules archives setjmp_<arch>.o), so
-    # the per-target source ships alongside co_switch.
-    [ "$drv_cf" -eq 1 ]   && cp "$S/runtime/co_switch_cf.S" "$S/runtime/setjmp_cf.S" "$DEST/runtime/"
+    # the per-target source ships alongside co_switch.  The freestanding Kobold
+    # archive pulls co_switch_<arch>.S (the ColdFire one is only copied here), so
+    # the free-tier arches get it even without the hosted driver.
+    { [ "$drv_cf" -eq 1 ] || [ "$kpfree_cf" -eq 1 ]; } && cp "$S/runtime/co_switch_cf.S" "$DEST/runtime/"
+    [ "$drv_cf" -eq 1 ]   && cp "$S/runtime/setjmp_cf.S" "$DEST/runtime/"
     [ "$drv_rv" -eq 1 ]   && cp "$S/runtime/co_switch_rv.S" "$S/runtime/setjmp_rv.S" "$DEST/runtime/"
     [ "$drv_mips" -eq 1 ] && cp "$S/runtime/co_switch_mips.S" "$S/runtime/setjmp_mips.S" "$DEST/runtime/"
-    { [ "$drv_rv" -eq 1 ] || [ "$drv_mips" -eq 1 ]; } && cp "$S/runtime/soft64.c" "$DEST/runtime/"
+    # soft64.c: the rv/mips libc need the divide helpers; the freestanding cf
+    # archive needs the full set (mul/shift/div).
+    { [ "$drv_rv" -eq 1 ] || [ "$drv_mips" -eq 1 ] || [ "$kpfree_cf" -eq 1 ]; } && cp "$S/runtime/soft64.c" "$DEST/runtime/"
 fi
 
 # The capability fs/ layer, the guest side of the sandbox: fdio.c (already in
 # libc/, copied above) is the libc interposition seam, and these are the backend
 # it routes to.  hostfs.c is the host-only test backend, not a guest source.
-if [ "$has_sandbox" -eq 1 ]; then
+# The freestanding Kobold archive routes its file I/O through the same fs/ layer,
+# so the free-tier arches pull these even without the sandbox feature.
+if [ "$want_fs_src" -eq 1 ]; then
     mkdir -p "$DEST/fs"
     cp "$S/fs/fs.c" "$S/fs/fs.h" "$S/fs/fs_internal.h" \
        "$S/fs/ramfs.c" "$S/fs/ramfs.h" \
@@ -628,8 +666,10 @@ fi
 # consumer builds skj-pc for the host and compiles kpcom.pas straight into a
 # per-target Kobold front end skj-kpc-<target> from source: any target (rv32,
 # ColdFire, x86-64, arm64) from the host, no fpc and no seed.  With riscv also
-# selected it adds the jit/ pieces the RV32 runtime needs.  The freestanding
-# runtime and its libkpaot*-free rules arrive with a later step.
+# selected it adds the jit/ pieces the RV32 runtime needs.  When a VM-host arch
+# (rv32, ColdFire) is selected with the whole in-tree toolchain, the generated
+# Makefile also builds the freestanding runtime (libkpaot-<arch>-free.a) and the
+# in-guest compiler skj-kpc-<arch>.elf; see emit_kpfree_rules.
 if [ "$has_kp" -eq 1 ]; then
     mkdir -p "$DEST/kobold" "$DEST/backend" "$DEST/jit" "$DEST/runtime" \
              "$DEST/pascal" "$DEST/tests"
@@ -857,7 +897,7 @@ fi
 if [ "$has_pascal" -eq 1 ]; then
     cat >> "$MK" <<'MK'
 SKJ_PASCAL := $(SKJEGG)pascal/lex.c $(SKJEGG)pascal/parse.c \
-              $(SKJEGG)pascal/lower.c $(SKJEGG)pascal/main.c
+              $(SKJEGG)pascal/lower.c $(SKJEGG)pascal/unit.c $(SKJEGG)pascal/main.c
 MK
 fi
 if [ "$has_cc" -eq 1 ]; then
@@ -1155,6 +1195,126 @@ emit_libc_rules() {
     } >> "$MK"
 }
 
+# Emit the freestanding Kobold tier for one VM-host arch: the per-object rules
+# under $(BUILD)/kpfree-<a>/, the runtime archive libkpaot-<a>-free.a, the crt,
+# and the in-guest compiler skj-kpc-<a>.elf.  The in-guest compiler is kpcom
+# compiled single-step straight to native code (-D KP_ONESTEP, no seed), linked
+# against the freestanding runtime, and run under skj-run.  Mirrors the in-tree
+# build/kpfree-<a> rules.  $1 arch tag (rv|cf), $2 KP_TARGET suffix (RV|CF),
+# $3 skj-cc, $4 skj-as, $5 skj-ld.
+emit_kpfree_rules() {
+    _a=$1; _A=$2; _cc=$3; _as=$4; _ld=$5
+    _flags='-DKP_FREESTANDING -DKP_REAL=double -I$(SKJEGG)kobold -I$(SKJEGG)ir'
+    _libcinc='-I$(SKJEGG)include -I$(SKJEGG)libc'
+    _fs='-DSKJ_FS_INTERPOSE -DFS_WITH_AMBIENT -DFS_WITH_HOSTCAP -I$(SKJEGG)fs'
+    _fsfull='-I$(SKJEGG)include -I$(SKJEGG)libc -I$(SKJEGG)fs -DFS_WITH_AMBIENT -DFS_WITH_HOSTCAP -DFS_AMBIENT_DEFAULT -DFS_WITH_DEV -DFS_WITH_ROM -DFS_WITH_9P -DFS_WITH_STREAMS -DFS_WITH_RAM'
+    if [ "$_a" = rv ]; then _soft='-DSOFT64_NO_MULSHIFT'; else _soft=''; fi
+
+    # the archive members, in the same order as the in-tree KPFREE_<ARCH>_ARCHIVE.
+    # The order is load-bearing: skj-ld places members in archive order, and a
+    # RISC-V JAL from the ~1 MB kpcom object to the stack-ABI __muldi3 (in
+    # rv_jit_i64.o) must stay within +/-1 MB, so the i64 helpers sit mid-list,
+    # not at the end.
+    _list="rt_free io_free kp_rt_meta kp_io io_free_$_a sbrk \
+           fs ramfs ambientfs hostcap devfs romfs ninefs p9_guest \
+           numfmt stat fileops strtod ctype str_core dynarr map soft64"
+    [ "$_a" = rv ] && _list="$_list rv_i64_aot_alias rv_jit_i64"
+    _list="$_list co_free"
+    [ "$_a" = rv ] && _list="$_list co_switch_rv"
+    _list="$_list math_free rng rng_glue sched_glue \
+           kpbuild kpb_fe kpb_native kpm_write kpm ir util arena \
+           stdio_core stdio printf va_$_a"
+    [ "$_a" = cf ] && _list="$_list co_switch_cf"
+    _objs=''
+    for _o in $_list; do
+        _objs="$_objs \$(BUILD)/kpfree-$_a/$_o.o"
+    done
+
+    {
+        printf '\n# ---- freestanding Kobold tier for %s (the in-guest skj-kpc-%s.elf) ----\n' "$_a" "$_a"
+
+        # generic per-directory pattern rules (explicit rules below override them)
+        for _dir in kobold ir runtime; do
+            printf '$(BUILD)/kpfree-%s/%%.o: $(SKJEGG)%s/%%.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_dir" "$_cc" "$_as"
+            printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+            printf '\t$(BUILD)/%s %s -o $(@:.o=.s) $<\n' "$_cc" "$_flags"
+            printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+        done
+        # libc/%.c: the libc include path only
+        printf '$(BUILD)/kpfree-%s/%%.o: $(SKJEGG)libc/%%.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_cc" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s %s -o $(@:.o=.s) $<\n' "$_cc" "$_libcinc"
+        printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+        # fs/%.c: the full fs feature set
+        printf '$(BUILD)/kpfree-%s/%%.o: $(SKJEGG)fs/%%.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_cc" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s %s -o $(@:.o=.s) $<\n' "$_cc" "$_fsfull"
+        printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+
+        # soft64: the 64-bit helpers (rv drops the mul/shift, cf keeps the full set)
+        printf '$(BUILD)/kpfree-%s/soft64.o: $(SKJEGG)runtime/soft64.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_cc" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s %s %s -o $(@:.o=.s) $<\n' "$_cc" "$_flags" "$_soft"
+        printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+
+        # io_free.c / kp_rt_meta.c (kobold, libc include path; io_free takes the fs flags)
+        printf '$(BUILD)/kpfree-%s/io_free.o: $(SKJEGG)kobold/io_free.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_cc" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s %s %s %s -o $(@:.o=.s) $(SKJEGG)kobold/io_free.c\n' "$_cc" "$_flags" "$_libcinc" "$_fs"
+        printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+        printf '$(BUILD)/kpfree-%s/kp_rt_meta.o: $(SKJEGG)kobold/kp_rt_meta.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_cc" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s %s %s -o $(@:.o=.s) $(SKJEGG)kobold/kp_rt_meta.c\n' "$_cc" "$_flags" "$_libcinc"
+        printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+        # stat.c / fileops.c (libc path ops with the fs flags)
+        for _f in stat fileops; do
+            printf '$(BUILD)/kpfree-%s/%s.o: $(SKJEGG)libc/%s.c $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' "$_a" "$_f" "$_f" "$_cc" "$_as"
+            printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+            printf '\t$(BUILD)/%s %s %s -o $(@:.o=.s) $(SKJEGG)libc/%s.c\n' "$_cc" "$_libcinc" "$_fs" "$_f"
+            printf '\t$(BUILD)/%s -o $@ $(@:.o=.s)\n' "$_as"
+        done
+
+        # the host-seam syscall wrappers and the crt (asm, assembled by skj-as)
+        printf '$(BUILD)/kpfree-%s/io_free_%s.o: $(SKJEGG)runtime/io_free_%s.S $(SKJEGG)runtime/syscall_%s.S $(BUILD)/%s | $(BUILD)\n' "$_a" "$_a" "$_a" "$_a" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s -o $@ $(SKJEGG)runtime/io_free_%s.S\n' "$_as" "$_a"
+        printf '$(BUILD)/kpfree-%s/kp_crt_%s.o: $(SKJEGG)kobold/kp_crt_%s.S $(SKJEGG)runtime/crt_entry_%s.S $(BUILD)/%s | $(BUILD)\n' "$_a" "$_a" "$_a" "$_a" "$_as"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/%s -o $@ $(SKJEGG)kobold/kp_crt_%s.S\n' "$_as" "$_a"
+
+        if [ "$_a" = rv ]; then
+            # the stack-ABI i64 mul/shift aliases and the coroutine switch
+            printf '$(BUILD)/kpfree-rv/rv_i64_aot_alias.o: $(SKJEGG)kobold/rv_i64_aot_alias.S $(BUILD)/skj-as-rv | $(BUILD)\n'
+            printf '\t@mkdir -p $(BUILD)/kpfree-rv\n'
+            printf '\t$(BUILD)/skj-as-rv -o $@ $(SKJEGG)kobold/rv_i64_aot_alias.S\n'
+            # rv_jit_i64.S .include "runtime/i64_rv.S" is CWD-relative (it is also
+            # assembled by GNU as, which searches CWD), so assemble it from the
+            # vendored source root, where that path resolves.
+            printf '$(BUILD)/kpfree-rv/rv_jit_i64.o: $(SKJEGG)jit/rv_jit_i64.S $(SKJEGG)runtime/i64_rv.S $(BUILD)/skj-as-rv | $(BUILD)\n'
+            printf '\t@mkdir -p $(BUILD)/kpfree-rv\n'
+            printf '\tcd $(SKJEGG) && $(abspath $(BUILD)/skj-as-rv) -o $(abspath $@) jit/rv_jit_i64.S\n'
+            printf '$(BUILD)/kpfree-rv/co_switch_rv.o: $(SKJEGG)runtime/co_switch_rv.S $(BUILD)/skj-as-rv | $(BUILD)\n'
+            printf '\t@mkdir -p $(BUILD)/kpfree-rv\n'
+            printf '\t$(BUILD)/skj-as-rv -o $@ $(SKJEGG)runtime/co_switch_rv.S\n'
+        else
+            printf '$(BUILD)/kpfree-cf/co_switch_cf.o: $(SKJEGG)runtime/co_switch_cf.S $(BUILD)/skj-as | $(BUILD)\n'
+            printf '\t@mkdir -p $(BUILD)/kpfree-cf\n'
+            printf '\t$(BUILD)/skj-as -o $@ $(SKJEGG)runtime/co_switch_cf.S\n'
+        fi
+
+        # the archive and the in-guest compiler
+        printf '$(BUILD)/libkpaot-%s-free.a:%s $(BUILD)/skj-ar | $(BUILD)\n' "$_a" "$_objs"
+        printf '\t@rm -f $@\n'
+        printf '\t@$(BUILD)/skj-ar rcs $@%s\n' "$_objs"
+        printf 'SKJ_ALL += $(BUILD)/skj-kpc-%s.elf\n' "$_a"
+        printf '$(BUILD)/skj-kpc-%s.elf: $(BUILD)/skj-kpc-%s $(BUILD)/%s $(BUILD)/%s $(BUILD)/kpfree-%s/kp_crt_%s.o $(BUILD)/libkpaot-%s-free.a $(SKJEGG)kobold/kpcom.pas | $(BUILD)\n' "$_a" "$_a" "$_as" "$_ld" "$_a" "$_a" "$_a"
+        printf '\t@mkdir -p $(BUILD)/kpfree-%s\n' "$_a"
+        printf '\t$(BUILD)/skj-kpc-%s -D KP_ONESTEP -D KP_TARGET_%s $(SKJEGG)kobold/kpcom.pas -o $(BUILD)/kpfree-%s/kpcom-free-%s.s\n' "$_a" "$_A" "$_a" "$_a"
+        printf '\t$(BUILD)/%s -o $(BUILD)/kpfree-%s/kpcom-free-%s.o $(BUILD)/kpfree-%s/kpcom-free-%s.s\n' "$_as" "$_a" "$_a" "$_a" "$_a"
+        printf '\t$(BUILD)/%s -o $@ $(BUILD)/kpfree-%s/kp_crt_%s.o $(BUILD)/kpfree-%s/kpcom-free-%s.o $(BUILD)/libkpaot-%s-free.a\n' "$_ld" "$_a" "$_a" "$_a" "$_a" "$_a"
+    } >> "$MK"
+}
+
 if [ "$has_driver" -eq 1 ]; then
     drv_lib=""
     if [ "$has_libc" -eq 1 ]; then
@@ -1312,7 +1472,7 @@ $(error building skj-pc/skj-kpc from kpcom.pas needs an x86-64 host, got $(HOST_
 endif
 
 SKJ_PASCAL_FE := $(SKJEGG)pascal/lex.c $(SKJEGG)pascal/parse.c \
-                 $(SKJEGG)pascal/lower.c $(SKJEGG)pascal/main.c
+                 $(SKJEGG)pascal/lower.c $(SKJEGG)pascal/unit.c $(SKJEGG)pascal/main.c
 
 SKJ_ALL += $(BUILD)/skj-pc-x86-64
 $(BUILD)/skj-pc-x86-64: $(SKJ_PASCAL_FE) $(SKJ_IR) $(SKJ_BE_X64) | $(BUILD)
@@ -1362,6 +1522,11 @@ MK
             printf '\t$(CC) $(CFLAGS) -no-pie %s -I$(SKJEGG)ir -I$(SKJEGG)backend -I$(SKJEGG)kobold $(BUILD)/kpcom-%s-fe.o $(SKJEGG)tests/pascal_kpcom_host.c $(BUILD)/pascal_rt_host.o $(SKJ_KP_FE_C) $(SKJ_IR) %s -lm -o $@\n' "$_cf" "$_t" "$_be"
         } >> "$MK"
     done
+
+    # The freestanding Kobold tier: the in-guest skj-kpc-<arch>.elf for each
+    # VM-host arch whose whole toolchain is present (see kpfree_rv/kpfree_cf).
+    [ "$kpfree_rv" -eq 1 ] && emit_kpfree_rules rv RV skj-cc-rv skj-as-rv skj-ld-rv
+    [ "$kpfree_cf" -eq 1 ] && emit_kpfree_rules cf CF skj-cc skj-as skj-ld
 fi
 
 # emulator driver

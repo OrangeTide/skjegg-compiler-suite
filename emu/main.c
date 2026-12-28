@@ -163,6 +163,11 @@ main(int argc, char **argv)
     o.mem_limit = DEFAULT_MEM;
     o.stack_size = DEFAULT_STACK;
     o.heap_size = DEFAULT_HEAP;
+    /* skj-run is a local developer tool: a program run without any --mount
+     * grant may reach the host filesystem through AT_FDCWD, as it always has.
+     * An embedder that runs untrusted guests (e.g. boris) leaves this 0 so the
+     * sandbox is fail-closed. A --mount'd guest is confined regardless. */
+    o.allow_ambient = 1;
 
     for (i = 1; i < argc; i++) {
         const char *a = argv[i];

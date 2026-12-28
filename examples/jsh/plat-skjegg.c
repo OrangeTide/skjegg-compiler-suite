@@ -41,8 +41,9 @@ int pipe(int fd[2]);
 #define SKJ_WAIT_WOULDBLOCK         0xfffffffeu
 
 /* When >= 0, a spawned command's stdout (slot 1, if not otherwise placed) is
- * sent here. Command substitution sets it for a compound body, so a spawned
- * child's output reaches the capture pipe without a dup2 the model lacks. */
+ * sent here. The output-capture seam (port_cap_begin) sets it to the capture
+ * file's descriptor while it runs an in-shell command, so a command the body
+ * spawns reaches the same sink without a dup2 the model lacks. */
 static int cmdsub_out_fd = -1;
 
 /*
@@ -90,19 +91,26 @@ int  port_isatty(void)       { return 0; }
  *************************************************************************/
 
 int   port_getpid(void)                            { return 1; } /* no pid namespace */
-char *port_getenv(const char *name)                { return getenv(name); }
 char **port_environ(void)                          { extern char **environ; return environ; }
 int   port_chdir(const char *path)                 { return fs_chdir(path); }
+/* The fs interpose moves the cwd with fs_chdir but exposes no read of it, so the
+ * shell cannot report where it is; pwd says so rather than guess. An fs_getcwd
+ * would fill this in. */
+char *port_getcwd(char *buf, int cap)              { (void)buf; (void)cap; return NULL; }
 
 /*
- * The guest libc reads the environment (getenv, environ) but cannot grow it:
- * there is no setenv, and the spawn request carries no environment, so a child
- * inherits the shell's mounts but not its variables. export therefore cannot
- * propagate a name to a spawned child here; it stays a no-op. The shell still
- * keeps exported names in its own variable table, so $VAR expansion in the
- * shell is unaffected, and getenv still returns what skj-run passed in.
+ * The guest reads the inherited environment through port_environ at startup,
+ * but the spawn request carries no environment, so port_spawn cannot hand the
+ * shell's exported variables to a child. export therefore does not reach a
+ * spawned child here; the shell still keeps exported names in its own table, so
+ * $VAR expansion in the shell is unaffected.
  */
-void  port_setenv(const char *name, const char *v) { (void)name; (void)v; }
+/* The skjegg guest resolves a command through its fs mounts at spawn time and
+ * has no standalone execute test, so which/type/command -v report a name as not
+ * found rather than guess. The fs interpose exposes no stat either, so every
+ * file test (-e, -f, -d, ...) is false here too. */
+int   port_can_exec(const char *path)              { (void)path; return 0; }
+int   port_filestat(const char *path)              { (void)path; return 0; }
 
 /*************************************************************************
  * Byte and descriptor primitives
@@ -115,6 +123,14 @@ long port_read(int fd, void *buf, long n)        { return read(fd, buf, (size_t)
 long port_write(int fd, const void *buf, long n) { return write(fd, buf, (size_t)n); }
 int  port_close(int fd)                           { return close(fd); }
 int  port_pipe(int fd[2])                         { return pipe(fd); }
+
+long
+port_lseek(int fd, long off, int whence)
+{
+    return (long)lseek(fd, (off_t)off,
+                       whence == PORT_SEEK_CUR ? SEEK_CUR : SEEK_SET);
+}
+
 int  port_dup(int fd)                             { (void)fd; return -1; }
 int  port_dup2(int oldfd, int newfd)             { (void)oldfd; (void)newfd; return -1; }
 
@@ -130,6 +146,25 @@ port_open_write(const char *path, int append)
     int flags = O_WRONLY | O_CREAT | (append ? O_APPEND : O_TRUNC);
 
     return open(path, flags, 0644);
+}
+
+/* A fresh name in the current directory. The leading dot keeps the capture
+ * file out of an `ls` (without -a) run inside a $(...) that lists the cwd. */
+char *
+port_tmpname(char *buf, int cap)
+{
+    static unsigned seq;
+    int n = snprintf(buf, (size_t)cap, ".jsht%03u.tmp", seq++ % 1000u);
+
+    if (n <= 0 || n >= cap)
+        return NULL;
+    return buf;
+}
+
+int
+port_remove(const char *path)
+{
+    return unlink(path);
 }
 
 /*************************************************************************
@@ -200,12 +235,15 @@ resolve_cmd(const char *name, char *buf, int cap)
 
 /*
  * Spawn argv as a fresh sandbox. For each slot k the child's descriptor k is
- * fds[k] when set, else the command-substitution capture fd for slot 1, else
- * the shell's own fd k. Each becomes an {gfd, dst} map entry via fs_fd_backing.
- * Returns the child handle, or 0 on failure (after a "not found" message).
+ * fds[k] when set, else the output-capture fd for slot 1 (when a capture is
+ * open), else the shell's own fd k. Each becomes an {gfd, dst} map entry via
+ * fs_fd_backing.
+ * The spawn request carries no environment, so env is ignored and export does
+ * not reach the child. Returns the child handle, or 0 on failure (after a "not
+ * found" message).
  */
 port_handle
-port_spawn(char **argv, const int fds[3])
+port_spawn(char **argv, const int fds[3], char **env)
 {
     char pathbuf[FS_PATH_MAX];
     const char *path;
@@ -214,6 +252,8 @@ port_spawn(char **argv, const int fds[3])
     void *img;
     unsigned len, h;
     int n = 0, k, argc = 0;
+
+    (void)env;
 
     path = resolve_cmd(argv[0], pathbuf, sizeof pathbuf);
     img = slurp_image(path, &len);
@@ -254,13 +294,6 @@ port_spawn(char **argv, const int fds[3])
     h = skj_spawnv(&req);
     free(img);
     return (port_handle)h;
-}
-
-/* Route a spawned child's default stdout to fd (or -1 to clear). */
-void
-port_cmdsub_out(int fd)
-{
-    cmdsub_out_fd = fd;
 }
 
 /*
@@ -305,3 +338,93 @@ port_kill(port_handle h, int status)
     return 0;
 }
 #endif
+
+/*************************************************************************
+ * Output capture (see port.h)
+ *
+ * This model has no dup2 to rebind fd 1, so a capture goes to a file. The
+ * shell points jout at a buffered stream over that file, and cmdsub_out_fd is
+ * set to the file's descriptor so a command the body spawns writes to the same
+ * file through the fd map (its stdout slot). The shell flushes jout before each
+ * spawn, so the two interleave in order. For a $(...) body the file is a
+ * temporary read back into a buffer; for a redirect it is the target file.
+ * Calls nest LIFO.
+ *************************************************************************/
+#define PORT_CAP_MAX 16
+static struct {
+    FILE *fp;
+    int prev_out;
+    int readback;
+    char path[JSH_TMPMAX];
+} port_cap_stk[PORT_CAP_MAX];
+static int port_cap_sp;
+
+FILE *
+port_cap_begin(const char *path, int append)
+{
+    char tmp[JSH_TMPMAX];
+    FILE *fp;
+    int i = port_cap_sp, readback = (path == NULL);
+
+    if (i >= PORT_CAP_MAX)
+        return NULL;
+    if (readback) {
+        if (!port_tmpname(tmp, sizeof tmp))
+            return NULL;
+        path = tmp;
+        append = 0;
+    }
+    fp = fopen(path, append ? "ab" : "wb");
+    if (fp == NULL)
+        return NULL;
+    port_cap_stk[i].fp = fp;
+    port_cap_stk[i].readback = readback;
+    port_cap_stk[i].prev_out = cmdsub_out_fd;
+    port_cap_stk[i].path[0] = '\0';
+    if (readback)
+        snprintf(port_cap_stk[i].path, JSH_TMPMAX, "%s", path);
+    cmdsub_out_fd = fileno(fp);	/* a spawned child's stdout joins this file */
+    port_cap_sp++;
+    return fp;
+}
+
+int
+port_cap_end(FILE *stream, char **buf)
+{
+    int i, len = 0;
+
+    (void)stream;
+    if (buf != NULL)
+        *buf = NULL;
+    if (port_cap_sp <= 0)
+        return -1;
+    i = --port_cap_sp;
+    fflush(port_cap_stk[i].fp);
+    fclose(port_cap_stk[i].fp);
+    cmdsub_out_fd = port_cap_stk[i].prev_out;
+    if (port_cap_stk[i].readback) {
+        if (buf != NULL) {
+            int fd = port_open_read(port_cap_stk[i].path);
+
+            if (fd >= 0) {
+                char *b = NULL, chunk[512];
+                long r;
+
+                while ((r = port_read(fd, chunk, (long)sizeof chunk)) > 0) {
+                    char *nb = realloc(b, (size_t)len + (size_t)r + 1);
+
+                    if (nb == NULL) { free(b); b = NULL; len = 0; break; }
+                    b = nb;
+                    memcpy(b + len, chunk, (size_t)r);
+                    len += (int)r;
+                }
+                if (b != NULL)
+                    b[len] = '\0';
+                *buf = b;
+                port_close(fd);
+            }
+        }
+        port_remove(port_cap_stk[i].path);
+    }
+    return len;
+}

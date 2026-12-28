@@ -224,6 +224,35 @@ if [ -x "$work/cc64/build/skjcc" ]; then
     fi
 fi
 
+# The freestanding Kobold tier: when the Kobold front end is selected with a
+# VM-host arch (rv32, ColdFire) and its whole in-tree toolchain, the generated
+# Makefile builds the in-guest compiler skj-kpc-<arch>.elf (kpcom compiled
+# single-step, linked against the freestanding runtime libkpaot-<arch>-free.a).
+# Build both, then run each under the vendored skj-run and assert it emits the
+# byte-identical KPM module the host skj-kpc-<arch> does, the same check
+# test-{rv,cf}-selfhost-kpc makes in-tree.  Needs no cross toolchain (the archive
+# C is built by skj-cc-<arch>, the guest runs under skj-run), which is why this
+# lives beside the other vendor-wiring guards.
+echo "== vendoring kobold rv,cf toolchain,emulator (in-guest skj-kpc) =="
+sh "$work/vendor.sh" -d "$work/kpfree/skjegg" -u "$work/kpfree" -r "$ref" \
+   --arch rv,cf --frontend kobold,cc --with toolchain,emulator >/dev/null
+( cd "$work/kpfree"
+  printf 'include skjegg/skjegg.mk\nbuild:\n\tmkdir -p build\nkpc: $(BUILD)/skj-kpc-rv.elf $(BUILD)/skj-kpc-cf.elf $(BUILD)/skj-kpc-rv $(BUILD)/skj-kpc-cf $(BUILD)/skj-run\n' > Makefile
+  make kpc >kpfree.log 2>&1 ) \
+  || { echo "FAIL: freestanding Kobold vendored build"; cat "$work/kpfree/kpfree.log"; fail=1; }
+if [ -x "$work/kpfree/build/skj-kpc-rv.elf" ] && [ -x "$work/kpfree/build/skj-kpc-cf.elf" ]; then
+    for a in rv cf; do
+        ( cd "$work/kpfree"
+          ./build/skj-kpc-$a --emit-kpm "$REPO/tests/kp-corpus/hello.pas" > "host.$a.kpm" 2>/dev/null
+          ./build/skj-run build/skj-kpc-$a.elf --emit-kpm "$REPO/tests/kp-corpus/hello.pas" > "guest.$a.kpm" 2>"kpc.$a.err" )
+        if [ $? = 0 ] && cmp -s "$work/kpfree/host.$a.kpm" "$work/kpfree/guest.$a.kpm"; then
+            echo "PASS: in-guest skj-kpc-$a self-hosts under skj-run (byte-identical KPM)"
+        else
+            echo "FAIL: in-guest skj-kpc-$a ($(cat "$work/kpfree/kpc.$a.err" 2>/dev/null))"; fail=1
+        fi
+    done
+fi
+
 [ "$fail" = 0 ] || { echo "vendor-smoke: FAILED"; exit 1; }
 echo "vendor-smoke: a vendored sandbox tree builds and confines, end to end"
 exit 0
