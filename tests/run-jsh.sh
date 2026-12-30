@@ -58,6 +58,13 @@ for name in $FSLIB; do
     $ASM "$OUTDIR/f_$name.o" "$OUTDIR/f_$name.s"
     libc_objs="$libc_objs $OUTDIR/f_$name.o"
 done
+# printf's %Lf path references the __skj_f80_* helpers on an f80 target (the
+# compiler predefines __skj_f80__); f80.c joins the archive to resolve them,
+# pulled only when a guest actually formats a long double.
+# shellcheck disable=SC2086
+"$CCBIN" $CFLAGS -o "$OUTDIR/l_f80.s" "$ROOT/runtime/f80.c"
+$ASM "$OUTDIR/l_f80.o" "$OUTDIR/l_f80.s"
+libc_objs="$libc_objs $OUTDIR/l_f80.o"
 rm -f "$OUTDIR/libc.a"
 # shellcheck disable=SC2086
 $AR rcs "$OUTDIR/libc.a" $libc_objs

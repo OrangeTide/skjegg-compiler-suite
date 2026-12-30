@@ -348,7 +348,9 @@ get_named_label(const char *name)
  * Type helpers for lowering
  ****************************************************************/
 
-static void hit_ldouble(int line);
+#if !CC_HAS_F80
+static void ldouble_unsupported(int line, const char *what);
+#endif
 
 static int
 type_to_ir(struct cc_type *t)
@@ -370,52 +372,109 @@ type_to_ir(struct cc_type *t)
     case TY_FLOAT:     return IR_F32;   /* native single precision */
     case TY_DOUBLE:    return IR_F64;
     case TY_LDOUBLE:
-        hit_ldouble(0);
-        return IR_I64;              /* unreachable: hit_ldouble does not return */
+#if CC_HAS_F80
+        return IR_F80;              /* 80-bit extended */
+#else
+        ldouble_unsupported(0, "long double is not supported (no 80-bit float "
+                            "in this backend); use double");
+        return IR_I64;              /* unreachable */
+#endif
     default:
         /* int and enum: two bytes on the TMS9995, four elsewhere. */
         return CC_INT_SIZE == 2 ? IR_I16 : IR_I32;
     }
 }
 
-/* long double has the correct ABI size for sizeof and struct layout, but no
-   codegen representation (its value is 80-bit x87 on x86-64, 128-bit quad on
-   arm64, neither of which the backends implement).  Every point where a long
-   double value would be materialized or cross the ABI calls reject_ldouble;
-   those points (emit_load / emit_store / a cast / a parameter, return,
-   argument, local, or call) are the single source of truth for "uses long
-   double".
+/* long double support is layered.  Its ABI size is always correct (sizeof,
+   struct layout, a pointer).  Whether a VALUE can be computed depends on
+   CC_HAS_F80: on x86-64 natively (x87) and on the software targets (the
+   ir_soften_f80 pass turns the f80 IR into helper calls); only m68k still
+   cannot.  Crossing a function boundary is a further step: a long double RETURN
+   works where CC_F80_RET is set (x86-64's st0), and passing a long double by
+   value as an ARGUMENT is not supported on any target yet.  Each unsupported
+   use funnels through ldouble_unsupported.
 
-   The reject is resolved by whether an `inline` function is being lowered.
-   An inline definition may be omitted, which is exactly how musl's header
-   helpers like __islessf (they reach long double only through a sizeof-guarded
-   dead branch) are meant to work, so an inline that hits a reject is dropped:
-   we longjmp back to a recovery point armed in lower_function and return no
-   function.  Any other use is a hard error via die() -- the same longjmp-to-
-   main machinery every other compile error already uses.  Because the recovery
-   piggybacks on the actual reject points, the drop is complete by construction
-   (no separate pre-scan to keep in sync).  A bare declaration (a header
-   prototype) reaches no reject and is unaffected. */
+   The report is resolved by whether an `inline` function is being lowered: an
+   inline definition may be omitted (musl header helpers reach long double only
+   through a sizeof-guarded dead branch), so one that hits an unsupported use is
+   dropped by longjmp to a recovery point armed in lower_function.  Any other
+   use is a hard error via die(), the same longjmp-to-main machinery every
+   compile error uses.  A bare prototype reaches no such point and is
+   unaffected. */
 static jmp_buf ldouble_recover;         /* function-scope drop for an inline */
 static int ldouble_recover_active;
 
+#if !CC_HAS_F80
 static void
-hit_ldouble(int line)
+ldouble_unsupported(int line, const char *what)
 {
     if (ldouble_recover_active)
         longjmp(ldouble_recover, 1);    /* drop the inline being lowered */
     if (line)
-        die("lower:%d: long double is not supported (no 80-bit/128-bit float "
-            "in this backend); use double", line);
-    die("long double is not supported (no 80-bit/128-bit float in this "
-        "backend); use double");
+        die("lower:%d: %s", line, what);
+    die("%s", what);
 }
+#endif
 
+/* A long double VALUE (loaded, stored, cast, computed): supported wherever
+   CC_HAS_F80 is set. */
 static void
 reject_ldouble(struct cc_type *t, int line)
 {
+#if !CC_HAS_F80
     if (t && t->kind == TY_LDOUBLE)
-        hit_ldouble(line);
+        ldouble_unsupported(line, "long double is not supported (no 80-bit "
+                            "float in this backend); use double");
+#else
+    (void)t;
+    (void)line;
+#endif
+}
+
+/* A long double ARGUMENT passed by value: supported wherever CC_HAS_F80 is set
+   (passed as a pointer to a caller copy; see the call lowering).  Only a target
+   with no f80 type at all still refuses it. */
+static void
+reject_ldouble_arg(struct cc_type *t, int line)
+{
+#if !CC_HAS_F80
+    if (t && t->kind == TY_LDOUBLE)
+        ldouble_unsupported(line, "passing a long double by value is not "
+                            "supported on this target; use double");
+#else
+    (void)t;
+    (void)line;
+#endif
+}
+
+/* A long double RETURN (defining or calling a long-double-returning function):
+   supported wherever CC_HAS_F80 is set (st0 where CC_F80_RET, else a hidden
+   result pointer). */
+static void
+reject_ldouble_ret(struct cc_type *t, int line)
+{
+#if !CC_HAS_F80
+    if (t && t->kind == TY_LDOUBLE)
+        ldouble_unsupported(line, "returning a long double is not supported on "
+                            "this target; use double");
+#else
+    (void)t;
+    (void)line;
+#endif
+}
+
+/* A long double is returned through a caller-provided hidden result pointer
+   (like a memory-class struct return) on every f80 target except x86-64, where
+   it comes back on the x87 stack (CC_F80_RET). */
+static int
+ld_mem_return(struct cc_type *t)
+{
+#if CC_HAS_F80 && !CC_F80_RET
+    return t && t->kind == TY_LDOUBLE;
+#else
+    (void)t;
+    return 0;
+#endif
 }
 
 static int
@@ -437,7 +496,8 @@ static int
 is_float_type(struct cc_type *t)
 {
     return t && (t->kind == TY_FLOAT16 ||
-                 t->kind == TY_FLOAT || t->kind == TY_DOUBLE);
+                 t->kind == TY_FLOAT || t->kind == TY_DOUBLE ||
+                 t->kind == TY_LDOUBLE);
 }
 
 /*
@@ -449,13 +509,64 @@ is_float_type(struct cc_type *t)
 static int
 fwidth(struct cc_type *t)
 {
-    return t && t->kind == TY_FLOAT ? FWIDTH_F32 : 0;
+    if (t && t->kind == TY_FLOAT)
+        return FWIDTH_F32;
+    if (t && t->kind == TY_LDOUBLE)
+        return FWIDTH_F80;
+    return 0;
 }
 
 static int
 is_double_type(struct cc_type *t)
 {
     return t && (t->kind == TY_DOUBLE || t->kind == TY_FLOAT16);
+}
+
+/* The common float type of two float operands (the usual arithmetic
+   conversions for floating types): long double outranks double, which outranks
+   float.  _Float16 participates as double (is_double_type). */
+static struct cc_type *
+float_common(struct cc_type *a, struct cc_type *b)
+{
+    static struct cc_type ty_ldouble = { .kind = TY_LDOUBLE };
+    static struct cc_type ty_double  = { .kind = TY_DOUBLE };
+    static struct cc_type ty_float   = { .kind = TY_FLOAT };
+    if ((a && a->kind == TY_LDOUBLE) || (b && b->kind == TY_LDOUBLE))
+        return &ty_ldouble;
+    if (is_double_type(a) || is_double_type(b))
+        return &ty_double;
+    return &ty_float;
+}
+
+/* Bake a double into the 80-bit extended (long double) image through the shared
+   soft-float library linked into the compiler, returning the mantissa word
+   (bytes 0..7) and the sign/exponent half (bytes 8..9) as the two words a
+   base_type IR_F80 global initializer carries. */
+void skj_f80_from_double(void *out, double v);   /* runtime/f80.c */
+
+static void
+cc_f80_literal(double v, int64_t *mant, int64_t *se)
+{
+    unsigned char img[16];
+    unsigned long long m = 0;
+    int i;
+
+    skj_f80_from_double(img, v);
+    for (i = 0; i < 8; i++)
+        m |= (unsigned long long)img[i] << (8 * i);
+    *mant = (int64_t)m;
+    *se = (int64_t)(img[8] | (img[9] << 8));
+}
+
+/* Set a scalar long double global's initializer to the 80-bit image of v: two
+   init words (mantissa, sign/exp) that emit_global_def lays out as the 10-byte
+   value plus padding to the 16-byte slot. */
+static void
+set_f80_global_init(struct ir_global *g, double v)
+{
+    g->init_ivals = arena_alloc(lower_arena, 2 * sizeof(int64_t));
+    cc_f80_literal(v, &g->init_ivals[0], &g->init_ivals[1]);
+    g->init_count = 1;
 }
 
 /* Convert a double to an IEEE-754 binary16 (half) bit pattern, rounding to
@@ -679,10 +790,24 @@ emit_store(int addr_temp, int val_temp, struct cc_type *t)
     ins->b = val_temp;
 }
 
+/* The IR conversion opcode from one float width tag to another (both of
+   FWIDTH_F32 / 0 (f64) / FWIDTH_F80, and distinct).  Covers the six ordered
+   pairs across single, double and extended. */
+static int
+float_conv_op(int fromfw, int tofw)
+{
+    if (tofw == FWIDTH_F80)
+        return fromfw == FWIDTH_F32 ? IR_F32TOF80 : IR_F64TOF80;
+    if (fromfw == FWIDTH_F80)
+        return tofw == FWIDTH_F32 ? IR_F80TOF32 : IR_F80TOF64;
+    /* the original f32 <-> f64 pair */
+    return tofw == FWIDTH_F32 ? IR_F64TOF32 : IR_F32TOF64;
+}
+
 /*
  * Convert a value of type `from` to a float type `to`, inserting the needed
- * conversion op (int -> float via IR_ITOF, or float <-> double via
- * IR_F32TOF64 / IR_F64TOF32).  Used where a value is stored or passed into a
+ * conversion op (int -> float via IR_ITOF, or between f32 / f64 / f80 via the
+ * width-conversion opcodes).  Used where a value is stored or passed into a
  * float slot whose width may differ (e.g. `float x = 10;`).
  */
 static int
@@ -706,8 +831,8 @@ to_float(int val, struct cc_type *from, struct cc_type *to)
         ins->imm = fwidth(to);
         return ins->dst;
     }
-    if (fwidth(from) != fwidth(to)) {            /* float <-> double */
-        ins = emit(fwidth(to) == FWIDTH_F32 ? IR_F64TOF32 : IR_F32TOF64);
+    if (fwidth(from) != fwidth(to)) {            /* between f32 / f64 / f80 */
+        ins = emit(float_conv_op(fwidth(from), fwidth(to)));
         ins->dst = new_temp();
         ins->a = val;
         return ins->dst;
@@ -2019,12 +2144,8 @@ lvalue_type(struct cc_node *n)
         default:
             break;
         }
-        if (is_float_type(lt) || is_float_type(rt)) {
-            static struct cc_type ty_double = { .kind = TY_DOUBLE };
-            static struct cc_type ty_float  = { .kind = TY_FLOAT };
-            return is_double_type(lt) || is_double_type(rt)
-                   ? &ty_double : &ty_float;
-        }
+        if (is_float_type(lt) || is_float_type(rt))
+            return float_common(lt, rt);
         /* pointer arithmetic keeps the pointer type (ptr +/- int, and the
            prior result for ptr - ptr) */
         if (cc_type_is_ptr(lt))
@@ -2045,12 +2166,8 @@ lvalue_type(struct cc_node *n)
            i64 or float result as int and loses the upper half. */
         struct cc_type *tb = lvalue_type(n->b);
         struct cc_type *tc = lvalue_type(n->c);
-        if (is_float_type(tb) || is_float_type(tc)) {
-            static struct cc_type ty_double = { .kind = TY_DOUBLE };
-            static struct cc_type ty_float  = { .kind = TY_FLOAT };
-            return is_double_type(tb) || is_double_type(tc)
-                   ? &ty_double : &ty_float;
-        }
+        if (is_float_type(tb) || is_float_type(tc))
+            return float_common(tb, tc);
         /* an array/function branch decays to a pointer in value context, so
            the ternary's type is that pointer, not the array: returning the
            array type here sizes the result slot wrong and loses the pointer's
@@ -2502,6 +2619,7 @@ lower_expr(struct cc_node *n)
         fg->init_ivals = arena_alloc(lower_arena, sizeof(int64_t));
         int is_half = n->type && n->type->kind == TY_FLOAT16;
         int use_single = n->type && n->type->kind == TY_FLOAT;
+        int is_ld = n->type && n->type->kind == TY_LDOUBLE;
         if (is_half) {
             fg->base_type = IR_I16;
             fg->init_ivals[0] = (int16_t)double_to_half(n->fval);
@@ -2510,6 +2628,12 @@ lower_expr(struct cc_node *n)
             u.f = (float)n->fval;
             fg->base_type = IR_F32;
             fg->init_ivals[0] = u.i;        /* 32-bit single bit pattern */
+        } else if (is_ld) {
+            /* 80-bit extended image: mantissa in ival[0], sign/exp in ival[1].
+               The literal carries only the parsed double's precision for now. */
+            fg->init_ivals = arena_alloc(lower_arena, 2 * sizeof(int64_t));
+            cc_f80_literal(n->fval, &fg->init_ivals[0], &fg->init_ivals[1]);
+            fg->base_type = IR_F80;
         } else {
             union { double d; int64_t i; } u;
             u.d = n->fval;
@@ -2524,7 +2648,7 @@ lower_expr(struct cc_node *n)
             ins = emit(IR_FLH);
         } else {
             ins = emit(IR_FLD);
-            ins->imm = use_single ? FWIDTH_F32 : 0;
+            ins->imm = is_ld ? FWIDTH_F80 : use_single ? FWIDTH_F32 : 0;
         }
         ins->dst = new_temp();
         ins->a = addr;
@@ -2802,35 +2926,16 @@ lower_expr(struct cc_node *n)
         int use_float = is_float_type(lt) || is_float_type(rt);
 
         if (use_float) {
-            /* usual arithmetic conversion: single unless a double/_Float16
-             * operand forces double; convert each operand to the target. */
-            int target_dbl = is_double_type(lt) || is_double_type(rt);
-            int w = target_dbl ? 0 : FWIDTH_F32;
+            /* usual arithmetic conversions for floating operands: the common
+             * type is long double if either operand is, else double if either
+             * is double/_Float16, else single.  Convert each operand to it, so
+             * the arithmetic op carries the common width (FWIDTH_F80 selects the
+             * x87 path, FWIDTH_F32 single, 0 double). */
+            struct cc_type *common = float_common(lt, rt);
+            int w = fwidth(common);
 
-            if (!is_float_type(lt)) {
-                ins = emit(IR_ITOF);
-                ins->dst = new_temp();
-                ins->a = lhs;
-                ins->imm = w;
-                lhs = ins->dst;
-            } else if (lt->kind == TY_FLOAT && target_dbl) {
-                ins = emit(IR_F32TOF64);
-                ins->dst = new_temp();
-                ins->a = lhs;
-                lhs = ins->dst;
-            }
-            if (!is_float_type(rt)) {
-                ins = emit(IR_ITOF);
-                ins->dst = new_temp();
-                ins->a = rhs;
-                ins->imm = w;
-                rhs = ins->dst;
-            } else if (rt->kind == TY_FLOAT && target_dbl) {
-                ins = emit(IR_F32TOF64);
-                ins->dst = new_temp();
-                ins->a = rhs;
-                rhs = ins->dst;
-            }
+            lhs = to_float(lhs, lt, common);
+            rhs = to_float(rhs, rt, common);
             int ir_op;
             switch (n->op) {
             case TOK_PLUS:  ir_op = IR_FADD; break;
@@ -3076,12 +3181,11 @@ lower_expr(struct cc_node *n)
 
         int ir_op;
         if (is_float_type(t)) {
-            if (!is_float_type(lvalue_type(n->b))) {
-                ins = emit(IR_ITOF);
-                ins->dst = new_temp();
-                ins->a = rhs;
-                rhs = ins->dst;
-            }
+            /* bring the right operand to the lvalue's float width, so an int,
+               a double, or a float RHS all compute at the target precision
+               (notably extended: a bare IR_ITOF would leave a double operand
+               in an f80 operation). */
+            rhs = to_float(rhs, lvalue_type(n->b), t);
             switch (n->op) {
             case TOK_PLUS_EQ:  ir_op = IR_FADD; break;
             case TOK_MINUS_EQ: ir_op = IR_FSUB; break;
@@ -3190,6 +3294,8 @@ lower_expr(struct cc_node *n)
         ins->b = rhs;
         if (is_i64_type(t))
             ins->wide_bits = cc_i64_bits(t);
+        else if (is_float_type(t))
+            ins->imm = fwidth(t);       /* single vs double vs extended width */
         int new_val = ins->dst;
         if (is_bool_type(t))            /* the result is a _Bool: normalize */
             new_val = to_bool(new_val, t);
@@ -3437,11 +3543,11 @@ lower_expr(struct cc_node *n)
             }
             return narrow_to(val, to);
         }
-        /* float <-> double (both float types, differing width) */
+        /* between float / double / long double (both float types, differing
+           width): the right f32/f64/f80 conversion opcode */
         if (to && from && is_float_type(to) && is_float_type(from)) {
             if (fwidth(from) != fwidth(to)) {
-                ins = emit(fwidth(to) == FWIDTH_F32
-                           ? IR_F64TOF32 : IR_F32TOF64);
+                ins = emit(float_conv_op(fwidth(from), fwidth(to)));
                 ins->dst = new_temp();
                 ins->a = val;
                 return ins->dst;
@@ -3503,6 +3609,7 @@ lower_expr(struct cc_node *n)
                8): 0 = 32-bit int/pointer (LW), 1 = double (FLD), 2 = 64-bit
                integer (LD64). */
             int va_generic = strcmp(bn, "__builtin_va_arg") == 0 && n->decl_type;
+            int va_ld = va_generic && n->decl_type->kind == TY_LDOUBLE;
             int va_kind = -1;
             if (strcmp(bn, "__builtin_va_arg_int") == 0)
                 va_kind = 0;
@@ -3510,6 +3617,10 @@ lower_expr(struct cc_node *n)
                 va_kind = 1;
             else if (strcmp(bn, "__builtin_va_arg_long") == 0)
                 va_kind = 2;
+            else if (va_ld)
+                /* a long double rides the integer sequence as a pointer to a
+                   caller copy; fetch that pointer, then load the f80 value. */
+                va_kind = (CC_PTR_SIZE == 8) ? 2 : 0;
             else if (va_generic) {
                 struct cc_type *vt = n->decl_type;
                 va_kind = is_float_type(vt) ? 1 : is_i64_type(vt) ? 2 : 0;
@@ -3526,6 +3637,18 @@ lower_expr(struct cc_node *n)
                 ins->sym = arena_strdup(lower_arena, "__va_arg");
                 ins->nargs = 2;
                 int ptr = ins->dst;
+                if (va_ld) {
+                    /* ptr addresses the integer slot holding the pointer to the
+                       caller's 16-byte copy; load that pointer, then the f80. */
+                    struct ir_insn *lp = emit(CC_PTR_SIZE == 8 ? IR_LD64 : IR_LW);
+                    lp->dst = new_temp();
+                    lp->a = ptr;
+                    ins = emit(IR_FLD);
+                    ins->dst = new_temp();
+                    ins->a = lp->dst;
+                    ins->imm = FWIDTH_F80;
+                    return ins->dst;
+                }
                 if (va_kind == 1) {
                     ins = emit(IR_FLD);
                     ins->dst = new_temp();
@@ -3617,8 +3740,10 @@ lower_expr(struct cc_node *n)
 #endif
         int iu = 0, fu = 0;             /* integer / fp arg registers used */
         int mem_ret_slot = -1;
+        int ld_ret = callee_type && callee_type->kind == TY_FUNC &&
+                     ld_mem_return(callee_type->base);
         if (callee_type && callee_type->kind == TY_FUNC &&
-            ret_uses_hidden_ptr(callee_type->base)) {
+            (ret_uses_hidden_ptr(callee_type->base) || ld_ret)) {
             mem_ret_slot = alloc_slot(cc_type_size(callee_type->base),
                                       cc_type_align(callee_type->base));
             args[0] = emit_addr_slot(mem_ret_slot);
@@ -3647,7 +3772,32 @@ lower_expr(struct cc_node *n)
                               callee_type->is_variadic && pp == NULL;
             int cls[4], neb;
             struct cc_type *at = pp ? pp->type : lvalue_type(a);
-            reject_ldouble(at, n->line);
+            reject_ldouble_arg(at, n->line);
+            if (at && at->kind == TY_LDOUBLE) {
+                /* pass a long double by value as a pointer to a 16-byte caller
+                   copy: materialize the value into a hidden slot, convert the
+                   argument to extended if the source is narrower, and hand the
+                   slot's address to the callee as an ordinary pointer argument
+                   (one integer register).  The callee copies it into its own
+                   local on entry; see lower_function's mem_ptr path. */
+                int lv = lower_expr(a);
+                lv = to_float(lv, lvalue_type(a), at);
+                int lds = alloc_slot(cc_type_size(at), cc_type_align(at));
+                struct ir_insn *st = emit(IR_FSTL);
+                st->a = lv;
+                st->slot = lds;
+                st->imm = FWIDTH_F80;
+                args[nargs] = emit_addr_slot(lds);
+                arg_kind[nargs] = (CC_PTR_SIZE == 8) ? 2 : 0;  /* a pointer */
+                arg_fw[nargs] = 0;
+                if (iu < abi_nint)
+                    iu++;                       /* consumes one integer reg */
+                arg_vararg[nargs] = this_vararg;
+                if (pp)
+                    pp = pp->next;
+                nargs++;
+                continue;
+            }
             if ((neb = abi_agg(at, cls)) > 0) {
 #if defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32)
                 /* RISC-V: a struct up to two XLEN registers decomposes into 1-2
@@ -3905,9 +4055,9 @@ lower_expr(struct cc_node *n)
                      : i;
         }
         if (callee_type && callee_type->kind == TY_FUNC)
-            reject_ldouble(callee_type->base, n->line);
+            reject_ldouble_ret(callee_type->base, n->line);
         int fret = callee_type && callee_type->kind == TY_FUNC &&
-                   is_float_type(callee_type->base);
+                   is_float_type(callee_type->base) && !ld_ret;
         int rcls[4], rneb = 0;
         if (callee_type && callee_type->kind == TY_FUNC)
             rneb = abi_agg(callee_type->base, rcls);
@@ -3976,6 +4126,19 @@ lower_expr(struct cc_node *n)
                 ins->imm = fwidth(callee_type->base);   /* single vs double */
             else if (i64ret && callee_type)
                 ins->wide_bits = cc_i64_bits(callee_type->base);
+        }
+        if (ld_ret) {
+            /* soft-target long double return: the callee wrote the 16-byte
+               image into our result slot; load it as an extended value, the
+               form the rest of the expression machinery expects.  Compute the
+               slot address into a temp before the load (an operand that itself
+               emits must not be built inline into the instruction). */
+            int raddr = emit_addr_slot(mem_ret_slot);
+            struct ir_insn *fl = emit(IR_FLD);
+            fl->dst = new_temp();
+            fl->a = raddr;
+            fl->imm = FWIDTH_F80;
+            return fl->dst;
         }
         if (mem_ret_slot >= 0)
             /* the call wrote the struct into our result slot; yield its
@@ -4297,6 +4460,10 @@ lower_local_decl(struct cc_node *n)
                     g->init_syms[0] = sym;
                 }
                 g->init_count = 1;
+            } else if (t->kind == TY_LDOUBLE) {
+                /* a scalar long double static: the 80-bit image of its folded
+                   constant value (see the file-scope path). */
+                set_f80_global_init(g, fold_float_const(n->a));
             } else if (t->kind == TY_FLOAT || t->kind == TY_DOUBLE ||
                        t->kind == TY_FLOAT16) {
                 /* a scalar float/double/half static initialized by a literal:
@@ -4666,6 +4833,28 @@ lower_stmt(struct cc_node *n)
     case ND_RETURN:
         if (n->a) {
             int val = lower_expr(n->a);
+            if (cur_fn_ret_mem && cur_fn_ret_type &&
+                cur_fn_ret_type->kind == TY_LDOUBLE) {
+                /* soft-target long double return: widen the value to extended
+                   if narrower, store it through the hidden result pointer, and
+                   return that pointer (as a memory-class struct return does). */
+                struct ir_insn *ld, *st;
+                val = to_float(val, lvalue_type(n->a), cur_fn_ret_type);
+#if CC_PTR_SIZE != 8
+                ld = emit(IR_LDL);
+#else
+                ld = emit(IR_LDL64);
+#endif
+                ld->dst = new_temp();
+                ld->slot = cur_fn_sret_slot;
+                st = emit(IR_FSD);
+                st->a = ld->dst;
+                st->b = val;
+                st->imm = FWIDTH_F80;
+                ins = emit(CC_PTR_SIZE != 8 ? IR_RETV : IR_RETV64);
+                ins->a = ld->dst;
+                return;
+            }
             if (cur_fn_ret_mem) {
                 /* MEMORY return: copy the struct through the hidden result
                    pointer and return that pointer.  The pointer is CC_PTR_SIZE
@@ -4895,13 +5084,18 @@ lower_function(struct cc_node *fndef)
             return NULL;
         }
     }
-    reject_ldouble(ftype->base, fndef->line);       /* return type */
+    reject_ldouble_ret(ftype->base, fndef->line);    /* return type */
     for (struct cc_param *p = ftype->params; p; p = p->next)
-        reject_ldouble(p->type, fndef->line);
-    cur_fn_returns_float = is_float_type(ftype->base);
+        reject_ldouble_arg(p->type, fndef->line);    /* by-value parameter */
+    /* A soft-target long double return rides the hidden result pointer, like a
+       memory-class struct; it is therefore not a register float return.  On
+       x86-64 (CC_F80_RET) ld_mem_return is false and it stays an st0 float
+       return. */
+    int ld_ret = ld_mem_return(ftype->base);
+    cur_fn_returns_float = is_float_type(ftype->base) && !ld_ret;
     cur_fn_returns_i64 = is_i64_type(ftype->base);
     cur_fn_ret_neb = abi_agg(ftype->base, rcls);
-    cur_fn_ret_mem = ret_uses_hidden_ptr(ftype->base);
+    cur_fn_ret_mem = ret_uses_hidden_ptr(ftype->base) || ld_ret;
     if (cur_fn_ret_neb < 0)
         cur_fn_ret_neb = 0;             /* MEMORY: returned via a hidden ptr */
     fn->ret_neb = cur_fn_ret_mem ? -1 : cur_fn_ret_neb;
@@ -4947,6 +5141,11 @@ lower_function(struct cc_node *fndef)
 #if defined(CC_ARM64) || defined(CC_RISCV) || defined(CC_RISCV64) || defined(CC_ARM32) || defined(CC_WASM)
         mem_ptr = (neb < 0);            /* a pointer to a caller copy */
 #endif
+        /* A long double parameter is received as a pointer to the caller's
+           16-byte copy on every target (the call side passes it so), then
+           copied into a local; see reject_ldouble_arg / the call lowering. */
+        if (p->type->kind == TY_LDOUBLE)
+            mem_ptr = 1;
         int palign = cc_type_align(p->type);
         if (is_float_type(p->type) && sz < 8) {
 #ifdef CC_TMS9995
@@ -4982,7 +5181,11 @@ lower_function(struct cc_node *fndef)
         for (int j = 0; j < 4; j++)
             fn->param_cls[4 * nparams + j] = -1;
         if (mem_ptr) {                  /* one gp reg holds the ptr */
-            int slot = alloc_slot(ABI_SLOT_BYTES, CC_PTR_SIZE);
+            /* the home is a single pointer, so size it by pointer width, not by
+               the aggregate slot width (they differ on MIPS, whose pointer is 4
+               bytes while ABI_SLOT_BYTES is 8); on the register-ABI targets that
+               already used mem_ptr the two are equal, so this is inert there. */
+            int slot = alloc_slot(CC_PTR_SIZE, CC_PTR_SIZE);
             if (nmemparam < 16) {
                 mem_pslot[nmemparam] = slot;
                 mem_pparam[nmemparam] = p;
@@ -5036,11 +5239,9 @@ lower_function(struct cc_node *fndef)
        into the local copy, before the body runs.  The incoming pointer is 8
        bytes on LP64 (IR_LDL64), 4 bytes on the ilp32 targets (IR_LDL). */
     for (int m = 0; m < nmemparam; m++) {
-#if defined(CC_RISCV) || defined(CC_ARM32) || defined(CC_WASM) || defined(CC_TMS9995)
-        struct ir_insn *ld = emit(IR_LDL);
-#else
-        struct ir_insn *ld = emit(IR_LDL64);
-#endif
+        /* the incoming pointer is CC_PTR_SIZE bytes: an 8-byte load under LP64,
+           otherwise the word load (4 bytes on MIPS/RISC-V/ARM32, 2 on TMS9995). */
+        struct ir_insn *ld = emit(CC_PTR_SIZE == 8 ? IR_LDL64 : IR_LDL);
         ld->dst = new_temp();
         ld->slot = mem_pslot[m];
         emit_aggregate_copy(emit_addr_slot(mem_dslot[m]), ld->dst,
@@ -5250,6 +5451,11 @@ lower_global_decl(struct cc_node *gn)
             g->init_count = pos;
             if (g->arr_size == 0)
                 g->arr_size = pos;
+        } else if (t->kind == TY_LDOUBLE) {
+            /* a scalar long double global: the 80-bit image of its folded
+               constant value (two init words; the literal carries double
+               precision for now) */
+            set_f80_global_init(g, fold_float_const(gn->a));
         } else if (t->kind == TY_FLOAT || t->kind == TY_DOUBLE ||
                    t->kind == TY_FLOAT16) {
             /* a scalar float/double/half global initialized by a literal:

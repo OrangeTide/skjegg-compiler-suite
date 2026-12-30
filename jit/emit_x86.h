@@ -189,4 +189,25 @@ void x_movq_to_xmm(struct code *c, int xmm_dst, int gpr_src);
 void x_movd_from_xmm(struct code *c, int gpr_dst, int xmm_src);
 void x_movd_to_xmm(struct code *c, int xmm_dst, int gpr_src);
 
+/* x87 (80-bit extended / long double).  Memory forms name a base+disp and the
+   size they read; the register-stack forms act on st0/st1. */
+void x_fld_t(struct code *c, int base, int32_t disp);
+void x_fstp_t(struct code *c, int base, int32_t disp);
+void x_fld64(struct code *c, int base, int32_t disp);
+void x_fstp64(struct code *c, int base, int32_t disp);
+void x_fld32(struct code *c, int base, int32_t disp);
+void x_fstp32(struct code *c, int base, int32_t disp);
+void x_fild32(struct code *c, int base, int32_t disp);
+void x_fild64(struct code *c, int base, int32_t disp);
+void x_fisttp32(struct code *c, int base, int32_t disp);
+void x_fisttp64(struct code *c, int base, int32_t disp);
+void x_fchs(struct code *c);
+void x_fabs(struct code *c);
+void x_faddp(struct code *c);
+void x_fsubp(struct code *c);
+void x_fmulp(struct code *c);
+void x_fdivp(struct code *c);
+void x_fucomip1(struct code *c);
+void x_fpop(struct code *c);
+
 #endif /* EMIT_X86_H */

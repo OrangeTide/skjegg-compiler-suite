@@ -17,6 +17,9 @@
 #          LeakSanitizer so each test also fails on a leak, double free or
 #          use after free in the heap managed runtime (RT must be the ASan
 #          runtime object). The sanitizer report is printed for a failing test.
+#   EXTRA  extra object files to add to the link (e.g. the 80-bit extended
+#          software float runtime on a target without native x87). Empty by
+#          default.
 # Args: the .pas files to run.
 
 set -u
@@ -29,6 +32,7 @@ CC=${CC:-cc}
 A64CC=${A64CC:-aarch64-linux-gnu-gcc}
 QEMU=${QEMU:-qemu-aarch64}
 SAN=${SAN:-0}
+EXTRA=${EXTRA:-}
 
 sanlink=""
 asanopt=""
@@ -56,7 +60,7 @@ for pas in "$@"; do
         if ! "$NASM" $ASMFLAGS "$W/$b.asm" -o "$W/$b.o" 2>"$W/$b.err"; then
             failed="$failed $b(asm)"; fail=$((fail+1)); continue
         fi
-        if ! "$CC" -no-pie $sanlink "$W/$b.o" "$RT" -lm -o "$bin" 2>"$W/$b.err"; then
+        if ! "$CC" -no-pie $sanlink "$W/$b.o" "$RT" $EXTRA -lm -o "$bin" 2>"$W/$b.err"; then
             failed="$failed $b(link)"; fail=$((fail+1)); continue
         fi
         runner=""
@@ -64,7 +68,7 @@ for pas in "$@"; do
         if ! "$PC" -o "$W/$b.s" "$pas" 2>"$W/$b.err"; then
             failed="$failed $b(compile)"; fail=$((fail+1)); continue
         fi
-        if ! "$A64CC" -static "$W/$b.s" "$RT" -lm -o "$bin" 2>"$W/$b.err"; then
+        if ! "$A64CC" -static "$W/$b.s" "$RT" $EXTRA -lm -o "$bin" 2>"$W/$b.err"; then
             failed="$failed $b(link)"; fail=$((fail+1)); continue
         fi
         runner="$QEMU"

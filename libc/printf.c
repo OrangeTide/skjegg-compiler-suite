@@ -293,6 +293,205 @@ fmt_float(struct __sink *s, double v, int conv, int upper, int flags,
     }
 }
 
+#ifdef __skj_f80__
+/* The long double (%Lf / %Le / %Lg) formatter mirrors the double one above but
+   computes in long double, so the extended range and precision carry through.
+   Gated on __skj_f80__: only a target whose compiler has a working 80-bit long
+   double defines it, and only there can a long double value exist to print. */
+
+static int
+build_fixed_ld(char *buf, int nb, long double v, int prec, int flags)
+{
+    long double r = 0.5L, p;
+    int k, ndig;
+
+    for (k = 0; k < prec; k++)
+        r *= 0.1L;
+    v += r;
+
+    /* Emit the integer part most-significant digit first, using only f80
+       operations and the one f80->int (0..9) conversion the soft path provides;
+       a wider f80->u64 conversion is not wired on every target.  The caller
+       routes a magnitude whose integer part would exceed ~20 digits to the
+       scientific path, so ndig stays small. */
+    ndig = 1;
+    p = 1.0L;
+    while (p * 10.0L <= v) { p *= 10.0L; ndig++; }
+    for (k = 0; k < ndig; k++) {
+        int d = (int)(v / p);
+        if (d < 0) d = 0;
+        else if (d > 9) d = 9;
+        buf[nb++] = (char)('0' + d);
+        v -= (long double)d * p;
+        p /= 10.0L;
+    }
+
+    if (prec > 0 || (flags & FL_ALT))
+        buf[nb++] = '.';
+    /* v now holds the fraction in [0, 1); peel off prec digits. */
+    for (k = 0; k < prec; k++) {
+        int d;
+        v *= 10.0L;
+        d = (int)v;
+        if (d < 0) d = 0;
+        else if (d > 9) d = 9;
+        buf[nb++] = (char)('0' + d);
+        v -= d;
+    }
+    return nb;
+}
+
+/* Normalize v into [1, 10) and return its decimal exponent; v must be > 0. */
+static int
+dec_exp_ld(long double v)
+{
+    int exp = 0;
+    while (v >= 10.0L) { v /= 10.0L; exp++; }
+    while (v < 1.0L)   { v *= 10.0L; exp--; }
+    return exp;
+}
+
+static int
+build_sci_ld(char *buf, int nb, long double v, int prec, int flags, int upper)
+{
+    long double r = 0.5L;
+    int exp = 0, k, d, e, ne;
+    char eb[8];
+
+    if (v != 0.0L) {
+        while (v >= 10.0L) { v /= 10.0L; exp++; }
+        while (v < 1.0L)   { v *= 10.0L; exp--; }
+    }
+    for (k = 0; k < prec; k++)
+        r *= 0.1L;
+    v += r;
+    if (v >= 10.0L) { v /= 10.0L; exp++; }
+
+    d = (int)v;
+    if (d < 0) d = 0;
+    else if (d > 9) d = 9;
+    buf[nb++] = (char)('0' + d);
+    v -= d;
+    if (prec > 0 || (flags & FL_ALT))
+        buf[nb++] = '.';
+    for (k = 0; k < prec; k++) {
+        v *= 10.0L;
+        d = (int)v;
+        if (d < 0) d = 0;
+        else if (d > 9) d = 9;
+        buf[nb++] = (char)('0' + d);
+        v -= d;
+    }
+
+    buf[nb++] = upper ? 'E' : 'e';
+    buf[nb++] = exp < 0 ? '-' : '+';
+    e = exp < 0 ? -exp : exp;
+    ne = 0;
+    do {
+        eb[ne++] = (char)('0' + e % 10);
+        e /= 10;
+    } while (e);
+    while (ne < 2)
+        eb[ne++] = '0';
+    while (ne > 0)
+        buf[nb++] = eb[--ne];
+    return nb;
+}
+
+static void
+fmt_float_ld(struct __sink *s, long double v, int conv, int upper, int flags,
+             int width, int prec)
+{
+    char body[512];
+    int nb = 0;
+    char sign = 0;
+    int neg, special = 0;
+    int i, total, pad;
+
+    if (prec < 0)
+        prec = 6;
+    if (prec > 400)
+        prec = 400;
+
+    /* The sign is bit 79 of the extended image: the high bit of byte 9 of the
+       canonical little-endian 10-byte layout the f80 path uses on every target.
+       Reading it directly keeps negative zero's sign without a trapping test. */
+    neg = (((const unsigned char *)&v)[9] & 0x80) != 0;
+    if (neg) v = -v;
+    if (neg) sign = '-';
+    else if (flags & FL_PLUS) sign = '+';
+    else if (flags & FL_SPACE) sign = ' ';
+
+    if (v != v) {
+        const char *t = upper ? "NAN" : "nan";
+        for (i = 0; t[i]; i++) body[nb++] = t[i];
+        sign = 0;
+        special = 1;
+    } else if (v > 0.0L && v + v == v) {
+        const char *t = upper ? "INF" : "inf";
+        for (i = 0; t[i]; i++) body[nb++] = t[i];
+        special = 1;
+    } else if (conv == 'g') {
+        /* C %g: pick the style by the decimal exponent against the precision
+           (significant digits, at least one), render, then strip trailing
+           fraction zeros unless '#'. */
+        int P = prec == 0 ? 1 : prec;
+        int exp = v == 0.0L ? 0 : dec_exp_ld(v);
+        int start, end, hasdot = 0, point = -1;
+        if (exp < -4 || exp >= P)
+            nb = build_sci_ld(body, nb, v, P - 1, flags, upper);
+        else
+            nb = build_fixed_ld(body, nb, v, P - 1 - exp, flags);
+        if (!(flags & FL_ALT)) {
+            for (i = 0; i < nb; i++)
+                if (body[i] == '.') { hasdot = 1; point = i; break; }
+            if (hasdot) {
+                end = nb;
+                for (i = 0; i < nb; i++)
+                    if (body[i] == 'e' || body[i] == 'E') { end = i; break; }
+                start = end;
+                while (start > point + 1 && body[start - 1] == '0')
+                    start--;
+                if (start > 0 && body[start - 1] == '.')
+                    start--;            /* drop a now-bare decimal point */
+                if (start < end) {      /* close the gap left by the zeros */
+                    int shift = end - start, j;
+                    for (j = end; j < nb; j++)
+                        body[j - shift] = body[j];
+                    nb -= shift;
+                }
+            }
+        }
+        (void)point;
+    } else if (conv == 'f') {
+        if (v >= 18446744073709551616.0L)       /* integer part exceeds u64 */
+            nb = build_sci_ld(body, nb, v, prec, flags, upper);
+        else
+            nb = build_fixed_ld(body, nb, v, prec, flags);
+    } else {                                    /* 'e', and a/A fall through */
+        nb = build_sci_ld(body, nb, v, prec, flags, upper);
+    }
+
+    total = nb + (sign ? 1 : 0);
+    pad = width > total ? width - total : 0;
+
+    if (!(flags & FL_LEFT)) {
+        if ((flags & FL_ZERO) && !special) {
+            if (sign) emit(s, sign);
+            emit_pad(s, '0', pad);
+        } else {
+            emit_pad(s, ' ', pad);
+            if (sign) emit(s, sign);
+        }
+        for (i = 0; i < nb; i++) emit(s, body[i]);
+    } else {
+        if (sign) emit(s, sign);
+        for (i = 0; i < nb; i++) emit(s, body[i]);
+        emit_pad(s, ' ', pad);
+    }
+}
+#endif /* __skj_f80__ */
+
 #endif /* SKJ_LIBC_FLOAT */
 
 int
@@ -303,6 +502,7 @@ __vformat(struct __sink *s, const char *fmt, va_list ap)
         int width = 0;
         int prec = -1;
         int lng = 0;            /* 0 int, 1 long, 2 long long */
+        int ld_mod = 0;         /* the L length modifier: a long double float */
         const char *spec;
 
         if (*fmt != '%') {
@@ -363,8 +563,12 @@ __vformat(struct __sink *s, const char *fmt, va_list ap)
         } else if (*fmt == 'j') {
             lng = 2;
             fmt++;
+        } else if (*fmt == 'L') {
+            ld_mod = 1;         /* long double, for a floating conversion */
+            fmt++;
         }
 
+        (void)ld_mod;           /* read only by the __skj_f80__ float path */
         switch (*fmt) {
         case 'd':
         case 'i': {
@@ -427,9 +631,16 @@ __vformat(struct __sink *s, const char *fmt, va_list ap)
 #ifdef SKJ_LIBC_FLOAT
         case 'f': case 'F': case 'e': case 'E':
         case 'g': case 'G': case 'a': case 'A': {
-            double v = va_arg(ap, double);
             int upper = (*fmt >= 'A' && *fmt <= 'Z');
             int conv = upper ? (*fmt - 'A' + 'a') : *fmt;
+#ifdef __skj_f80__
+            if (ld_mod) {
+                long double v = va_arg(ap, long double);
+                fmt_float_ld(s, v, conv, upper, flags, width, prec);
+                break;
+            }
+#endif
+            double v = va_arg(ap, double);
             fmt_float(s, v, conv, upper, flags, width, prec);
             break;
         }

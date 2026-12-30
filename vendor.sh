@@ -344,7 +344,7 @@ cp "$S/CHANGELOG.md" "$DEST/"
 mkdir -p "$DEST/ir"
 cp "$S/ir/ir.c" "$S/ir/ir.h" "$S/ir/util.c" "$S/ir/util.h" \
    "$S/ir/arena.c" "$S/ir/arena.h" "$S/ir/liveness.c" "$S/ir/liveness.h" \
-   "$S/ir/promote.c" "$S/ir/promote.h" \
+   "$S/ir/promote.c" "$S/ir/promote.h" "$S/ir/soften_f80.c" \
    "$S/ir/target.h" "$S/ir/exepath.h" "$DEST/ir/"
 
 # backends
@@ -423,10 +423,16 @@ if [ "$has_pascal" -eq 1 ]; then
     mkdir -p "$DEST/pascal" "$DEST/runtime"
     cp "$S"/pascal/*.c "$S"/pascal/*.h "$DEST/pascal/"
     cp "$S/runtime/pascal_rt.c" "$DEST/runtime/"
+    # The host-side 80-bit extended helper the compiler bakes `extended`
+    # constants with, and which ir_soften_f80's emitted calls resolve against.
+    cp "$S/runtime/f80.c" "$DEST/runtime/"
 fi
 if [ "$has_cc" -eq 1 ]; then
-    mkdir -p "$DEST/cc"
+    mkdir -p "$DEST/cc" "$DEST/runtime"
     cp "$S"/cc/*.c "$S"/cc/*.h "$DEST/cc/"
+    # The host-side 80-bit extended helper the compiler bakes `long double`
+    # constants with (see cc/lower.c cc_f80_literal).
+    cp "$S/runtime/f80.c" "$DEST/runtime/"
     # The portable C headers skj-cc owns (<stdarg.h>), on skj-cc's default
     # include search path (baked in as SKJ_INCLUDE_DIR on the tool build), plus
     # the varargs runtime helper (__va_arg), one file per backend ABI.  A cc
@@ -459,6 +465,10 @@ if [ "$want_libc_src" -eq 1 ]; then
     cp "$S"/include/sys/*.h "$DEST/include/sys/"
     # rand.c draws on the shared fast generator in runtime/rng.c.
     cp "$S/runtime/rng.c" "$S/runtime/rng.h" "$DEST/runtime/"
+    # On an f80 target the compiler predefines __skj_f80__, so printf's %Lf path
+    # references the __skj_f80_* helpers; f80.c joins libc.a (RT_SRCS) to resolve
+    # them (the linker pulls it only when something uses it).
+    cp "$S/runtime/f80.c" "$DEST/runtime/"
     # setjmp/longjmp ride in libc.a (emit_libc_rules archives setjmp_<arch>.o), so
     # the per-target source ships alongside co_switch.  The freestanding Kobold
     # archive pulls co_switch_<arch>.S (the ColdFire one is only copied here), so
@@ -795,74 +805,107 @@ emit_compiler() {
         _all_src="\$(SKJ_IR) \$($_be) \$($_fe)"
     fi
     {
-        printf '\nSKJ_ALL += $(BUILD)/%s\n' "$_name"
+        printf '\n# BEGIN skjegg: tool %s\n' "$_name"
+        printf 'SKJ_ALL += $(BUILD)/%s\n' "$_name"
         printf '$(BUILD)/%s: %s | $(BUILD)\n' "$_name" "$_all_src"
         printf '\t$(CC) $(CFLAGS) %s -o $@ %s\n' "$_inc" "$_all_src"
+        printf '# END skjegg: tool %s\n' "$_name"
     } >> "$MK"
 }
 
-# header
-cat > "$MK" <<EOF
-# skjegg.mk: vendored skjegg compiler toolkit
-# Origin: $ORIGIN ($commit)
-# Components: $COMPONENTS
-# Generated: $(date -u +%Y-%m-%d)
-#
-# Include from your Makefile:
-#   include $DEST/skjegg.mk
-#
-# Then build with:
-#   make skjegg
-
-SKJEGG := \$(dir \$(lastword \$(MAKEFILE_LIST)))
-BUILD  ?= build
-
-CC     ?= cc
-CFLAGS ?= -std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-unused-parameter
-CFLAGS += -I\$(BUILD)
-
-# The vendored skjegg version.  Fixed at vendoring time; deliberately not
-# derived from git, since git here is your project, not skjegg.
-#
-# SKJ_VERSION names the release.  The commit is baked in beside it because
-# a vendored tree may come from a ref that has moved past that release, and
-# a bare release number would then overstate what you actually have.
-include \$(SKJEGG)version.mk
-SKJ_VENDOR_REF    := $REF
-SKJ_VENDOR_COMMIT := $commit
-SKJ_FULL_VERSION  := \$(SKJ_VERSION)\$(if \$(SKJ_VENDOR_COMMIT),+g\$(SKJ_VENDOR_COMMIT))
-EOF
-
-# cross-toolchain variables
-if [ "$has_cf" -eq 1 ]; then
-    cat >> "$MK" <<'MK'
-
-M68K_CC ?= m68k-linux-gnu-gcc
-M68K_AS ?= m68k-linux-gnu-as
-M68K_LD ?= m68k-linux-gnu-ld
-MK
+# config tokens (name|default), shared by the config fence, the header's
+# recommended-defaults comment, and the summary line.  SKJEGG defaults to the
+# makefile's own directory so the vendored tree stays relocatable.  These are
+# @TOKEN@ placeholders in the generated file, not live make variables: the
+# consumer substitutes them (sed/envsubst) before building.
+NL='
+'
+CFG="SKJEGG|\$(dir \$(lastword \$(MAKEFILE_LIST)))${NL}"
+CFG="${CFG}BUILD|build${NL}"
+CFG="${CFG}CC|cc${NL}"
+CFG="${CFG}CFLAGS|-std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-unused-parameter${NL}"
+[ "$has_cf" -eq 1 ] && CFG="${CFG}M68K_CC|m68k-linux-gnu-gcc${NL}M68K_AS|m68k-linux-gnu-as${NL}M68K_LD|m68k-linux-gnu-ld${NL}"
+[ "$has_rv" -eq 1 ] && CFG="${CFG}RV_AS|riscv64-linux-gnu-as${NL}RV_LD|riscv64-linux-gnu-ld${NL}RV_CC|riscv64-linux-gnu-gcc${NL}"
+[ "$has_mips" -eq 1 ] && CFG="${CFG}MIPS_CC|mipsel-none-elf-gcc${NL}MIPS_AS|mipsel-none-elf-as${NL}MIPS_LD|mipsel-none-elf-ld${NL}"
+if [ "$has_kp" -eq 1 ]; then
+    # AR archives the hosted Kobold runtime; X64_ASM assembles the x86-64 host
+    # compiler's GNU intel output.
+    CFG="${CFG}AR|ar${NL}X64_ASM|as${NL}X64_ASMFLAGS|--64${NL}"
 fi
-if [ "$has_rv" -eq 1 ]; then
-    cat >> "$MK" <<'MK'
 
-RV_AS ?= riscv64-linux-gnu-as
-RV_LD ?= riscv64-linux-gnu-ld
-RV_CC ?= riscv64-linux-gnu-gcc
-MK
-fi
-if [ "$has_mips" -eq 1 ]; then
-    cat >> "$MK" <<'MK'
+# derive the config-fence body, the recommended-defaults comment block, and a
+# ready-to-run sed command from CFG (looped from a temp file so the assignments
+# survive in this shell, not a pipe subshell).
+CFG_FENCE=""
+CFG_DOC=""
+CFG_SED="sed"
+_oifs=$IFS
+_cfgtmp=$(mktemp)
+printf '%s' "$CFG" > "$_cfgtmp"
+while IFS='|' read -r _cn _cv; do
+    [ -n "$_cn" ] || continue
+    CFG_FENCE="${CFG_FENCE}${_cn} := @${_cn}@${NL}"
+    CFG_DOC="${CFG_DOC}#     ${_cn} = ${_cv}${NL}"
+    CFG_SED="${CFG_SED} -e 's#@${_cn}@#${_cv}#'"
+done < "$_cfgtmp"
+rm -f "$_cfgtmp"
+IFS=$_oifs
 
-MIPS_CC ?= mipsel-none-elf-gcc
-MIPS_AS ?= mipsel-none-elf-as
-MIPS_LD ?= mipsel-none-elf-ld
-MK
-fi
+# header.  Written with printf, not a heredoc, so the make $(...) in the tokens
+# and the version lines are left literal (an unquoted heredoc would command-
+# substitute them).
+: > "$MK"
+{
+    printf '# skjegg.mk - standalone build for the vendored skjegg compiler toolkit\n'
+    printf '# Origin:     %s (%s)\n' "$ORIGIN" "$commit"
+    printf '# Components: %s\n' "$COMPONENTS"
+    printf '# Generated:  %s\n' "$(date -u +%Y-%m-%d)"
+    printf '#\n'
+    printf '# Self-contained Makefile, written as a TEMPLATE.  Fill the @TOKEN@\n'
+    printf '# placeholders in the config section below for your environment, then:\n'
+    printf '#\n'
+    printf '#     make -f skjegg.mk          # default goal "skjegg" builds every tool\n'
+    printf '#\n'
+    printf '# Recommended values for this component selection:\n'
+    printf '#\n'
+    printf '%s' "$CFG_DOC"
+    printf '#\n'
+    printf '# Fill them in one pass, then build:\n'
+    printf '#\n'
+    printf '#     %s skjegg.mk > build.mk && make -f build.mk\n' "$CFG_SED"
+    printf '#\n'
+    printf '# Sections are wrapped in named fences for regex/sed processing, e.g. to\n'
+    printf '# pull one tool rule:\n'
+    printf '#\n'
+    printf "#     sed -n '/BEGIN skjegg: tool skj-cc/,/END skjegg: tool skj-cc/p' skjegg.mk\n"
+    printf '#\n'
+    printf '# Fence names: config, version, sources, compilers (one "tool <name>"\n'
+    printf '# fence each), tools-aux, driver, kobold-aot, kpfree, emu, vdso, runtime,\n'
+    printf '# epilogue.\n'
+    printf '\n'
+    printf '.DEFAULT_GOAL := skjegg\n'
+    printf '\n'
+    printf '# BEGIN skjegg: config\n'
+    printf '%s' "$CFG_FENCE"
+    printf '# END skjegg: config\n'
+    printf '\n'
+    printf 'CFLAGS += -I$(BUILD)\n'
+    printf '\n'
+    printf '# BEGIN skjegg: version\n'
+    printf '# Fixed at vendoring time (not from git: git here is your project, not\n'
+    printf '# skjegg).  SKJ_VERSION names the release; the commit is baked in beside\n'
+    printf '# it since a vendored tree may sit past that release.\n'
+    printf 'include $(SKJEGG)version.mk\n'
+    printf 'SKJ_VENDOR_REF    := %s\n' "$REF"
+    printf 'SKJ_VENDOR_COMMIT := %s\n' "$commit"
+    printf 'SKJ_FULL_VERSION  := $(SKJ_VERSION)$(if $(SKJ_VENDOR_COMMIT),+g$(SKJ_VENDOR_COMMIT))\n'
+    printf '# END skjegg: version\n'
+} >> "$MK"
 
 # source variables
 {
-    printf '\n# sources\n'
-    printf 'SKJ_IR := $(SKJEGG)ir/ir.c $(SKJEGG)ir/util.c $(SKJEGG)ir/arena.c $(SKJEGG)ir/liveness.c $(SKJEGG)ir/promote.c\n'
+    printf '\n# BEGIN skjegg: sources\n'
+    printf 'SKJ_IR := $(SKJEGG)ir/ir.c $(SKJEGG)ir/util.c $(SKJEGG)ir/arena.c $(SKJEGG)ir/liveness.c $(SKJEGG)ir/promote.c $(SKJEGG)ir/soften_f80.c\n'
 } >> "$MK"
 
 if [ "$has_cf" -eq 1 ]; then
@@ -897,13 +940,14 @@ fi
 if [ "$has_pascal" -eq 1 ]; then
     cat >> "$MK" <<'MK'
 SKJ_PASCAL := $(SKJEGG)pascal/lex.c $(SKJEGG)pascal/parse.c \
-              $(SKJEGG)pascal/lower.c $(SKJEGG)pascal/unit.c $(SKJEGG)pascal/main.c
+              $(SKJEGG)pascal/lower.c $(SKJEGG)pascal/unit.c $(SKJEGG)pascal/main.c \
+              $(SKJEGG)runtime/f80.c
 MK
 fi
 if [ "$has_cc" -eq 1 ]; then
     cat >> "$MK" <<'MK'
 SKJ_CC := $(SKJEGG)cc/lex.c $(SKJEGG)cc/parse.c $(SKJEGG)cc/type.c \
-          $(SKJEGG)cc/lower.c $(SKJEGG)cc/main.c
+          $(SKJEGG)cc/lower.c $(SKJEGG)cc/main.c $(SKJEGG)runtime/f80.c
 MK
 fi
 if [ "$need_cpp_lib" -eq 1 ]; then
@@ -987,8 +1031,11 @@ SKJ_LD_A64_LIB := $(SKJEGG)ld/elf64_read.c $(SKJEGG)ld/aarch64_link.c \
 MK
 fi
 
+printf '# END skjegg: sources\n' >> "$MK"
+
 # compiler binary rules (frontend x backend)
-printf '\nSKJ_ALL :=\n' >> "$MK"
+printf '\n# BEGIN skjegg: compilers\n' >> "$MK"
+printf 'SKJ_ALL :=\n' >> "$MK"
 
 if [ "$has_scheme" -eq 1 ] && [ "$has_cf" -eq 1 ]; then
     emit_compiler skj-sc SKJ_SCHEME SKJ_CF '-I$(SKJEGG)scheme -I$(SKJEGG)ir'
@@ -1051,8 +1098,10 @@ if [ "$has_cc" -eq 1 ] && [ "$has_a64_be" -eq 1 ]; then
     emit_compiler skj-cc-arm64 SKJ_CC SKJ_A64 \
         "-DSKJ_LP64=1 -DCC_PSABI -DCC_ARM64 $cc_inc" '$(SKJ_CPP_LIB)'
 fi
+printf '\n# END skjegg: compilers\n' >> "$MK"
 
 # tool binary rules
+printf '\n# BEGIN skjegg: tools-aux\n' >> "$MK"
 if [ "$has_cpp" -eq 1 ]; then
     {
         printf '\nSKJ_ALL += $(BUILD)/skj-cpp\n'
@@ -1146,6 +1195,7 @@ if [ "$has_addr2line" -eq 1 ]; then
         printf '\t$(CC) $(CFLAGS) -I$(SKJEGG)dwarf -I$(SKJEGG)ir -o $@ $(SKJEGG)dwarf/addr2line_main.c $(SKJEGG)dwarf/dwread.c $(SKJEGG)ir/arena.c $(SKJEGG)ir/util.c\n'
     } >> "$MK"
 fi
+printf '# END skjegg: tools-aux\n' >> "$MK"
 
 # cross driver (skjcc).  The driver links each target's crt and runtime helpers
 # from <libdir>/<target>/; the build stages that layout under $(BUILD)/lib from
@@ -1162,7 +1212,8 @@ fi
 emit_libc_rules() {
     _d=$1; _cc=$2; _as=$3; _csw=$4; _sj=$5
     {
-        printf '\n$(BUILD)/lib/%s/obj/co_switch.o: $(SKJEGG)%s $(BUILD)/%s | $(BUILD)\n' "$_d" "$_csw" "$_as"
+        printf '\n# BEGIN skjegg: libc %s\n' "$_d"
+        printf '$(BUILD)/lib/%s/obj/co_switch.o: $(SKJEGG)%s $(BUILD)/%s | $(BUILD)\n' "$_d" "$_csw" "$_as"
         printf '\t@mkdir -p $(BUILD)/lib/%s/obj\n' "$_d"
         printf '\t@$(BUILD)/%s -o $@ $(SKJEGG)%s\n' "$_as" "$_csw"
         printf '$(BUILD)/lib/%s/obj/setjmp.o: $(SKJEGG)%s $(BUILD)/%s | $(BUILD)\n' "$_d" "$_sj" "$_as"
@@ -1192,6 +1243,7 @@ emit_libc_rules() {
         printf '\t@mkdir -p $(BUILD)/lib/%s\n' "$_d"
         printf '\t@$(BUILD)/%s -I$(SKJEGG)include -o $(BUILD)/lib/%s/fini.s $(SKJEGG)libc/fini.c\n' "$_cc" "$_d"
         printf '\t@$(BUILD)/%s -o $@ $(BUILD)/lib/%s/fini.s\n' "$_as" "$_d"
+        printf '# END skjegg: libc %s\n' "$_d"
     } >> "$MK"
 }
 
@@ -1231,7 +1283,8 @@ emit_kpfree_rules() {
     done
 
     {
-        printf '\n# ---- freestanding Kobold tier for %s (the in-guest skj-kpc-%s.elf) ----\n' "$_a" "$_a"
+        printf '\n# BEGIN skjegg: kpfree %s\n' "$_a"
+        printf '# the freestanding Kobold tier for %s (the in-guest skj-kpc-%s.elf)\n' "$_a" "$_a"
 
         # generic per-directory pattern rules (explicit rules below override them)
         for _dir in kobold ir runtime; do
@@ -1312,10 +1365,12 @@ emit_kpfree_rules() {
         printf '\t$(BUILD)/skj-kpc-%s -D KP_ONESTEP -D KP_TARGET_%s $(SKJEGG)kobold/kpcom.pas -o $(BUILD)/kpfree-%s/kpcom-free-%s.s\n' "$_a" "$_A" "$_a" "$_a"
         printf '\t$(BUILD)/%s -o $(BUILD)/kpfree-%s/kpcom-free-%s.o $(BUILD)/kpfree-%s/kpcom-free-%s.s\n' "$_as" "$_a" "$_a" "$_a" "$_a"
         printf '\t$(BUILD)/%s -o $@ $(BUILD)/kpfree-%s/kp_crt_%s.o $(BUILD)/kpfree-%s/kpcom-free-%s.o $(BUILD)/libkpaot-%s-free.a\n' "$_ld" "$_a" "$_a" "$_a" "$_a" "$_a"
+        printf '# END skjegg: kpfree %s\n' "$_a"
     } >> "$MK"
 }
 
 if [ "$has_driver" -eq 1 ]; then
+    printf '\n# BEGIN skjegg: driver\n' >> "$MK"
     drv_lib=""
     if [ "$has_libc" -eq 1 ]; then
         # The implemented hosted-libc set (mirrors tests/run-libc-tests.sh's
@@ -1337,7 +1392,7 @@ if [ "$has_driver" -eq 1 ]; then
         fi
         {
             printf '\nLIBC_SRCS := %s\n' "$_libc_srcs"
-            printf 'RT_SRCS := rng\n'           # runtime/rng.c, used by rand.c
+            printf 'RT_SRCS := rng f80\n'       # rng.c (rand.c); f80.c (printf %Lf)
             printf 'FS_SRCS := %s\n' "$_fs_srcs"
             printf 'LIBC_FSFLAGS := %s\n' "$_libc_fsflags"
         } >> "$MK"
@@ -1417,6 +1472,7 @@ if [ "$has_driver" -eq 1 ]; then
         printf '$(BUILD)/skjcc: $(SKJEGG)driver/main.c $(SKJEGG)ir/exepath.h%s | $(BUILD)\n' "$drv_lib"
         printf '\t$(CC) $(CFLAGS) -I$(SKJEGG)ir -DSKJ_LIB_DIR='\''"$(abspath $(BUILD))/lib"'\'' -o $@ $(SKJEGG)driver/main.c\n'
     } >> "$MK"
+    printf '# END skjegg: driver\n' >> "$MK"
 fi
 
 # Kobold Pascal AOT path: the single-step host compiler skj-kpc (built from
@@ -1426,12 +1482,8 @@ fi
 if [ "$has_kp" -eq 1 ]; then
     cat >> "$MK" <<'MK'
 
-AR      ?= ar
-# The x86-64 assembler.  The vendored backend emits GNU `.intel_syntax noprefix`
-# assembly, so the default is the host GNU `as` (intel mode via --64).
-X64_ASM      ?= as
-X64_ASMFLAGS ?= --64
-
+# BEGIN skjegg: kobold-aot
+# AR, X64_ASM and X64_ASMFLAGS are in the config section at the top of the file.
 SKJ_BE_X64 := $(SKJEGG)backend/regalloc_x86.c $(SKJEGG)backend/x86_select.c \
               $(SKJEGG)backend/mc_text.c $(SKJEGG)backend/x86_aot.c
 SKJ_KP_AOT_RT := $(SKJEGG)kobold/aot_rt.c $(SKJEGG)kobold/kp_host.c $(SKJEGG)kobold/kp_io.c \
@@ -1527,11 +1579,13 @@ MK
     # VM-host arch whose whole toolchain is present (see kpfree_rv/kpfree_cf).
     [ "$kpfree_rv" -eq 1 ] && emit_kpfree_rules rv RV skj-cc-rv skj-as-rv skj-ld-rv
     [ "$kpfree_cf" -eq 1 ] && emit_kpfree_rules cf CF skj-cc skj-as skj-ld
+    printf '\n# END skjegg: kobold-aot\n' >> "$MK"
 fi
 
 # emulator driver
 if [ "$has_emu_cf" -eq 1 ] || [ "$has_emu_rv" -eq 1 ] || \
    [ "$has_emu_mips" -eq 1 ] || [ "$has_emu_hv" -eq 1 ]; then
+    printf '\n# BEGIN skjegg: emu\n' >> "$MK"
     _emu_src='$(SKJEGG)emu/main.c $(SKJEGG)emu/guest.c $(SKJEGG)emu/elf32.c $(SKJEGG)emu/elf64.c $(SKJEGG)emu/hostplat.c $(SKJEGG)emu/sched.c $(SKJEGG)emu/procfs.c $(SKJEGG)fs/p9_server.c'
     # Extra flags: the per-core gdb stubs (--gdb PORT) and the DWARF backtrace.
     _emu_flags=""
@@ -1588,6 +1642,7 @@ if [ "$has_emu_cf" -eq 1 ] || [ "$has_emu_rv" -eq 1 ] || \
         printf '\t$(CC) $(CFLAGS) -DEMU_COLDFIRE=%s -DEMU_RV32=%s -DEMU_MIPS32=%s -DEMU_HV=%s%s -I$(SKJEGG)emu -I$(SKJEGG)fs -o $@ $(SKJ_EMU) -lm $(SKJ_EMU_LDLIBS)\n' \
             "$has_emu_cf" "$has_emu_rv" "$has_emu_mips" "$has_emu_hv" "$_emu_flags"
     } >> "$MK"
+    printf '# END skjegg: emu\n' >> "$MK"
 fi
 
 # The vDSO image, one per emulated core whose skj toolchain is also vendored.
@@ -1598,7 +1653,8 @@ fi
 emit_vdso() {
     _vt=$1 _vcc=$2 _vas=$3 _vld=$4 _vlds=$5
     {
-        printf '\nSKJ_VDSO += $(BUILD)/vdso-%s.elf\n' "$_vt"
+        printf '\n# BEGIN skjegg: vdso %s\n' "$_vt"
+        printf 'SKJ_VDSO += $(BUILD)/vdso-%s.elf\n' "$_vt"
         printf 'SKJ_ALL += $(BUILD)/vdso-%s.elf\n' "$_vt"
         printf '$(BUILD)/vdso-%s.o: $(SKJEGG)runtime/vdso.c $(SKJEGG)include/skj_vdso.h $(BUILD)/%s $(BUILD)/%s | $(BUILD)\n' \
             "$_vt" "$_vcc" "$_vas"
@@ -1607,6 +1663,7 @@ emit_vdso() {
         printf '$(BUILD)/vdso-%s.elf: $(BUILD)/vdso-%s.o $(SKJEGG)runtime/%s $(BUILD)/%s\n' \
             "$_vt" "$_vt" "$_vlds" "$_vld"
         printf '\t$(BUILD)/%s -T $(SKJEGG)runtime/%s -o $@ $(BUILD)/vdso-%s.o\n' "$_vld" "$_vlds" "$_vt"
+        printf '# END skjegg: vdso %s\n' "$_vt"
     } >> "$MK"
 }
 if [ "$has_emu_cf" -eq 1 ] && [ "$has_cc" -eq 1 ] && [ "$has_cf" -eq 1 ] && \
@@ -1623,6 +1680,7 @@ if [ "$has_emu_mips" -eq 1 ] && [ "$has_cc" -eq 1 ] && [ "$has_mips" -eq 1 ] && 
 fi
 
 # cross-compiled runtime objects
+printf '\n# BEGIN skjegg: runtime\n' >> "$MK"
 if [ "$has_cf" -eq 1 ]; then
     # start.S .includes crt_entry_cf.S and syscall_cf.S (bare names), resolved
     # through -I<staged runtime>.
@@ -1697,10 +1755,12 @@ if [ "$drv_mips" -eq 1 ]; then
         printf '\t$(MIPS_CC) -march=mips1 -EL -G 0 -std=c99 -O2 -Wall -ffreestanding -c -o $@ $<\n'
     } >> "$MK"
 fi
+printf '# END skjegg: runtime\n' >> "$MK"
 
 # version header, phony and directory targets
 cat >> "$MK" <<'MK'
 
+# BEGIN skjegg: epilogue
 # Every tool's main.c includes "version.h", so generate it from the release
 # number plus the commit this tree was vendored from.
 $(BUILD)/version.h: $(SKJEGG)version.mk $(SKJEGG)skjegg.mk | $(BUILD)
@@ -1713,6 +1773,7 @@ skjegg: $(SKJ_ALL)
 
 $(BUILD):
 	mkdir -p $@
+# END skjegg: epilogue
 MK
 
 # ---- summary ----
@@ -1720,5 +1781,8 @@ MK
 printf '\nVendored into %s/ (%s)\n' "$DEST" "$commit"
 printf 'Components: %s\n' "$COMPONENTS"
 printf 'Docs:       %s/doc/\n' "$DEST"
-printf 'Generated:  %s/skjegg.mk\n' "$DEST"
+printf 'Generated:  %s/skjegg.mk (standalone build template)\n' "$DEST"
 printf 'Update:     %s/update-skjegg.sh\n' "$_upd_dir"
+printf '\nskjegg.mk is a template: fill its @TOKEN@ config, then build, e.g.\n'
+printf '  %s %s/skjegg.mk > %s/build.mk\n' "$CFG_SED" "$DEST" "$DEST"
+printf '  make -f %s/build.mk\n' "$DEST"

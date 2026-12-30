@@ -164,7 +164,7 @@ endif
 # QEMU_X64=qemu-x86_64) to force the emulator on an x86-64 host.
 QEMU_X64 ?= $(if $(filter Linux-x86_64,$(shell uname -s)-$(shell uname -m)),,qemu-x86_64)
 
-IR_SRC  := ir/ir.c ir/util.c ir/arena.c ir/liveness.c ir/promote.c
+IR_SRC  := ir/ir.c ir/util.c ir/arena.c ir/liveness.c ir/promote.c ir/soften_f80.c
 BE_CF   := backend/regalloc_cf.c backend/cf_emit.c
 # RISC-V has one convention (the ILP32 psABI; the stack convention was retired),
 # so the shared selector + GAS text sink replace rv_emit.c for every RV tool and
@@ -283,8 +283,11 @@ CPP_SRC := cpp/tok.c cpp/macro.c cpp/cond.c cpp/dir.c ir/util.c ir/arena.c
 build/skj-cpp: cpp/main.c $(CPP_SRC) cpp/cpp.h cpp/internal.h | build
 	$(CC) $(CFLAGS) -Icpp -Iir -o $@ cpp/main.c $(CPP_SRC)
 
-## C compiler
-CC_FE  := cc/lex.c cc/parse.c cc/type.c cc/lower.c cc/main.c
+## C compiler.  runtime/f80.c links in host-side so the compiler can bake a
+## long double literal/initializer into its 80-bit image (skj_f80_from_double),
+## the way _Float16 literals are folded; the same file is the target runtime for
+## the software long double path.
+CC_FE  := cc/lex.c cc/parse.c cc/type.c cc/lower.c cc/main.c runtime/f80.c
 CC_CPP := cpp/tok.c cpp/macro.c cpp/cond.c cpp/dir.c
 CC_SRC := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_CF)
 CC_SRC_X64 := $(CC_FE) $(CC_CPP) $(IR_SRC) $(BE_X64_SEL)
@@ -990,7 +993,7 @@ build/skjcc: driver/main.c ir/exepath.h build/version.h | build
 ## passed and returned in registers (the psABI struct-by-value rules), the same
 ## as skj-cc-x86-64.  jit/jit_x86.c is the embeddable library; jit/main.c is the
 ## driver over it.
-JIT_FE  := cc/lex.c cc/parse.c cc/type.c cc/lower.c
+JIT_FE  := cc/lex.c cc/parse.c cc/type.c cc/lower.c runtime/f80.c
 JIT_SRC := jit/main.c jit/jit_common.c jit/jit_arena.c jit/jit_x86.c jit/emit_x86.c jit/code.c \
            jit/call_guest_x86.S \
            backend/x86_select.c backend/regalloc_x86.c $(JIT_FE) $(CC_CPP) $(IR_SRC)
@@ -5059,10 +5062,10 @@ build/san/fe-moo-fuzz: tests/fe_fuzz.c moo/lex.c moo/parse.c moo/typecheck.c moo
 # straight to the parser (the one cc test with a # directive dies early in the
 # lexer, which is fine).  -DCC_M68K matches the shipping skj-cc type model.
 build/san/fe-cc-fuzz: tests/fe_fuzz.c cc/lex.c cc/parse.c cc/type.c cc/lower.c \
-                      $(IR_SRC) $(BE_CF) cc/cc.h ir/ir.h ir/target.h \
+                      runtime/f80.c $(IR_SRC) $(BE_CF) cc/cc.h ir/ir.h ir/target.h \
                       tests/fuzz_mutate.h build/version.h | build build/san
 	$(CC) $(CFLAGS) $(SAN_CFLAGS) -D_GNU_SOURCE -DCC_M68K -DFEFUZZ_CC -Icc -Iir -Itests -o $@ \
-	    tests/fe_fuzz.c cc/lex.c cc/parse.c cc/type.c cc/lower.c $(IR_SRC) $(BE_CF)
+	    tests/fe_fuzz.c cc/lex.c cc/parse.c cc/type.c cc/lower.c runtime/f80.c $(IR_SRC) $(BE_CF)
 
 build/san/skj-jit: $(JIT_SRC) cc/cc.h jit/jit_common.h jit/jit_arena.h jit/jit_x86.h jit/emit_x86.h jit/code.h backend/mc.h backend/x86_select.h ir/ir.h ir/target.h build/version.h | build build/san
 	$(CC) $(CFLAGS) $(SAN_CFLAGS) -DX86_BITS=64 -DSKJ_LP64=1 -DCC_PSABI -DCC_STRUCT_ABI $(SKJ_INC_DEF) -Icc -Icpp -Iir -Ijit -Ibackend -o $@ $(JIT_SRC)
@@ -5383,6 +5386,9 @@ build/arm64/va.o: runtime/va_aarch64.c | build/arm64
 build/arm64/soft64.o: runtime/soft64.c | build/arm64
 	$(A64_CC) -std=c99 -O2 -Wall -ffreestanding -DSOFT64_NO_MULSHIFT -c -o $@ $<
 
+build/arm64/f80.o: runtime/f80.c | build/arm64
+	$(A64_CC) -std=c99 -O2 -Wall -ffreestanding -c -o $@ $<
+
 build/arm64/%: build/arm64/%.o build/arm64/start.o
 	$(A64_LD) -o $@ build/arm64/start.o $<
 
@@ -5565,6 +5571,18 @@ build/sched_glue_test: tests/sched_glue_test.c runtime/sched_glue.c | build
 PHONY += test-gc
 test-gc: build/test_gc
 	./build/test_gc
+
+## Host unit test for the software 80-bit extended float (runtime/f80.c), the
+## long double / extended soft-float library.  It checks its arithmetic and
+## conversions bit-for-bit against the host's native x87 long double as an
+## oracle, so it needs an x86 host but no cross toolchain or emulator (the
+## test-gc pattern).  -lm for ldexpl in the test harness.
+build/f80_test: runtime/f80.c | build
+	$(CC) $(CFLAGS) -DF80_SELFTEST -o $@ runtime/f80.c -lm
+
+PHONY += test-f80
+test-f80: build/f80_test
+	./build/f80_test
 
 ## Host unit test for the shared software framebuffer (runtime/skjgfx.c), so its
 ## geometry is guarded without a cross toolchain or deno.
@@ -6132,28 +6150,31 @@ build/skj-bc-wasm: $(BASIC_WASM_SRC) basic/basic.h ir/ir.h ir/target.h | build
 ## opcodes (IR_LEA64, IR_LDL64, IR_LD64, ...) the IR reserves for a 64-bit
 ## pointer.  Keyed by the tool-name suffix and built by one pattern rule.
 PC_FE         := pascal/lex.c pascal/parse.c pascal/lower.c pascal/unit.c pascal/main.c
-pc_src_x86-64 := $(PC_FE) $(IR_SRC) $(BE_X64_SEL)
-pc_src_arm64  := $(PC_FE) $(IR_SRC) $(BE_A64_SEL)
-pc_flags_x86-64 := -DX86_BITS=64 -DSKJ_LP64=1 -Ipascal -Iir -Ibackend
-pc_flags_arm64  := -DSKJ_LP64=1 -Ipascal -Iir -Ibackend
+pc_src_x86-64 := $(PC_FE) runtime/f80.c $(IR_SRC) $(BE_X64_SEL)
+pc_src_arm64  := $(PC_FE) runtime/f80.c $(IR_SRC) $(BE_A64_SEL)
+## PC_HAS_F80 makes `extended` a true 80-bit type; PC_F80_NATIVE (x86-64 only)
+## selects the native x87 path, otherwise lower.c runs ir_soften_f80 and links
+## runtime/f80.c for the compile-time literal helper.
+pc_flags_x86-64 := -DX86_BITS=64 -DSKJ_LP64=1 -DPC_HAS_F80=1 -DPC_F80_NATIVE=1 -Ipascal -Iir -Ibackend
+pc_flags_arm64  := -DSKJ_LP64=1 -DPC_HAS_F80=1 -Ipascal -Iir -Ibackend
 ## The MIPS Pascal compiler is soft-float (the PlayStation R3051 has no FPU) and
 ## ILP32, the counterpart of skj-cc-mips-sf. It shares the MIPS backend.
-pc_src_mips   := $(PC_FE) $(IR_SRC) $(BE_MIPS)
+pc_src_mips   := $(PC_FE) runtime/f80.c $(IR_SRC) $(BE_MIPS)
 ## MIPS_SOFTFLOAT alone does not set CC_MIPS, so target.h cannot derive the unit
 ## arch tag; pass it explicitly so a .ppm is tagged "mips", not "ilp32".
-pc_flags_mips := -DMIPS_SOFTFLOAT -DSKJ_KPM_ARCH='"mips"' -Ipascal -Iir -Ibackend
+pc_flags_mips := -DMIPS_SOFTFLOAT -DSKJ_KPM_ARCH='"mips"' -DPC_HAS_F80=1 -Ipascal -Iir -Ibackend
 ## The WebAssembly Pascal compiler (skj-pc-wasm).  Like the other WASM front
 ## ends it links the WASM backend (BE_WASM); CC_WASM makes target.h derive ILP32
 ## little-endian.  Pascal's aggregate ABI is already the MEMORY-class form WASM
 ## needs (hidden sret pointer, value records passed by address), so no ABI work
 ## is target-specific here.
-pc_src_wasm   := $(PC_FE) $(IR_SRC) $(BE_WASM)
-pc_flags_wasm := -DCC_WASM -Ipascal -Iir -Ibackend -Iwasm
+pc_src_wasm   := $(PC_FE) runtime/f80.c $(IR_SRC) $(BE_WASM)
+pc_flags_wasm := -DCC_WASM -DPC_HAS_F80=1 -Ipascal -Iir -Ibackend -Iwasm
 ## The 16-bit TMS9995 Pascal compiler (skj-pc-tms9995): the shared front end over
 ## the stack-ABI TMS9995 backend, the counterpart of skj-cc-tms9995. CC_TMS9995
 ## makes target.h derive the 16-bit ILP16 big-endian profile.
-pc_src_tms9995   := $(PC_FE) $(IR_SRC) $(BE_TMS9995)
-pc_flags_tms9995 := -DCC_TMS9995 -Ipascal -Iir -Ibackend
+pc_src_tms9995   := $(PC_FE) runtime/f80.c $(IR_SRC) $(BE_TMS9995)
+pc_flags_tms9995 := -DCC_TMS9995 -DPC_HAS_F80=1 -Ipascal -Iir -Ibackend
 
 build/skj-pc-%: $$(pc_src_$$*) pascal/pascal.h ir/ir.h ir/target.h $(wildcard backend/*.h) | build
 	$(CC) $(CFLAGS) $(pc_flags_$*) -o $@ $(pc_src_$*)
@@ -6297,6 +6318,10 @@ build/pascal_rt_host.o: runtime/pascal_rt.c | build
 	$(CC) -std=c99 -O2 -DPAS_HOST -c -o $@ $<
 build/pascal_rt_host_a64.o: runtime/pascal_rt.c | build
 	$(A64_CC) -std=c99 -O2 -DPAS_HOST -c -o $@ $<
+## The 80-bit extended software float runtime for the AArch64 host Pascal link
+## (no native x87, so `extended` lowers to ir_soften_f80 helper calls).
+build/f80_host_a64.o: runtime/f80.c | build
+	$(A64_CC) -std=c99 -O2 -c -o $@ $<
 ## ASan build of the host runtime, for the leak gate below.  Built with the
 ## sanitizer so malloc/free in the runtime are the instrumented allocator and
 ## LeakSanitizer runs at exit over the generated program's heap strings.
@@ -6312,8 +6337,9 @@ check-pc-host: check-pc-host-leak build/skj-pc-x86-64 build/pascal_rt_host.o
 	    NASM="$(X64_ASM)" ASMFLAGS="$(X64_ASMFLAGS)" CC="$(CC)" sh tests/run-pc-host.sh $(PAS_TESTS)
 
 PHONY += check-pc-arm64
-check-pc-arm64: build/skj-pc-arm64 build/pascal_rt_host_a64.o
+check-pc-arm64: build/skj-pc-arm64 build/pascal_rt_host_a64.o build/f80_host_a64.o
 	@MODE=a64 PC=build/skj-pc-arm64 RT=build/pascal_rt_host_a64.o \
+	    EXTRA="$(CURDIR)/build/f80_host_a64.o" \
 	    A64CC="$(A64_CC)" QEMU="$(QEMU_A64)" sh tests/run-pc-host.sh $(PAS_TESTS)
 
 ## Leak gate: the x86-64 host suite run under AddressSanitizer + LeakSanitizer,
@@ -8813,6 +8839,132 @@ test-fpu-x86-64: build/x86_64/fpu_test
 	@echo "Running FPU test under qemu-x86_64..."
 	@$(QEMU_X64) ./build/x86_64/fpu_test && echo "PASS: fpu_test (x86-64)" || (echo "FAIL: fpu_test (x86-64)"; exit 1)
 
+## long double (80-bit extended) integration test: a self-checking C program;
+## main returns 0 on success, or a bitmask naming the checks that failed.  The
+## same source (tests/ldouble.c) runs on every target.  On x86-64 it exercises
+## the native x87 path; on the soft targets (arm64, RISC-V, MIPS) it exercises
+## the ir_soften_f80 pass against the runtime/f80.c software library.
+build/x86_64/ld_test.s: tests/ldouble.c build/skj-cc-x86-64 | build/x86_64
+	./build/skj-cc-x86-64 -o $@ $<
+build/x86_64/ld_test.o: build/x86_64/ld_test.s $(X64_ASM_DEP)
+	$(X64_ASM) $(X64_ASMFLAGS) -o $@ $<
+build/x86_64/ld_test: build/x86_64/ld_test.o build/x86_64/start.o
+	$(X64_LD) -m elf_x86_64 -o $@ build/x86_64/start.o $<
+
+PHONY += test-ldouble-x86-64
+test-ldouble-x86-64: build/x86_64/ld_test
+	@echo "Running long double test under qemu-x86_64..."
+	@$(QEMU_X64) ./build/x86_64/ld_test && echo "PASS: ld_test (x86-64)" || (echo "FAIL: ld_test (x86-64)"; exit 1)
+
+## Soft 80-bit path: skj-cc-<arch> lowers long double, ir_soften_f80 rewrites it
+## into calls into the per-target build of runtime/f80.c, linked freestanding.
+build/arm64/ld_test.s: tests/ldouble.c build/skj-cc-arm64 | build/arm64
+	./build/skj-cc-arm64 -o $@ $<
+build/arm64/ld_test.o: build/arm64/ld_test.s build/skj-as-aarch64
+	$(A64_AS) -o $@ $<
+build/arm64/ld_test: build/arm64/ld_test.o build/arm64/start_aapcs.o build/arm64/f80.o
+	$(A64_LD) -o $@ build/arm64/start_aapcs.o build/arm64/ld_test.o build/arm64/f80.o
+
+PHONY += test-ldouble-arm64
+test-ldouble-arm64: build/arm64/ld_test
+	@echo "Running long double test under qemu-aarch64..."
+	@$(QEMU_A64) ./build/arm64/ld_test && echo "PASS: ld_test (arm64)" || (echo "FAIL: ld_test (arm64)"; exit 1)
+
+build/rv/ld_test.s: tests/ldouble.c build/skj-cc-rv | build/rv
+	./build/skj-cc-rv -o $@ $<
+build/rv/ld_test.o: build/rv/ld_test.s
+	$(RV_AS) -march=rv32imfd_zfh -mabi=ilp32 -o $@ $<
+build/rv/ld_test: build/rv/ld_test.o build/rv/start.o build/rv/f80.o
+	$(RV_LD) -m elf32lriscv -o $@ build/rv/start.o build/rv/ld_test.o build/rv/f80.o
+
+PHONY += test-ldouble-rv
+test-ldouble-rv: build/rv/ld_test
+	@echo "Running long double test under qemu-riscv32..."
+	@$(QEMU_RV) ./build/rv/ld_test && echo "PASS: ld_test (rv32)" || (echo "FAIL: ld_test (rv32)"; exit 1)
+
+build/mips/ld_test.s: tests/ldouble.c build/skj-cc-mips | build/mips
+	./build/skj-cc-mips -o $@ $<
+build/mips/ld_test.o: build/mips/ld_test.s
+	$(MIPS_AS) -march=mips1 -EL -o $@ $<
+build/mips/ld_test: build/mips/ld_test.o build/mips/start.o build/mips/f80.o
+	$(MIPS_LD) -o $@ build/mips/start.o build/mips/ld_test.o build/mips/f80.o
+
+PHONY += test-ldouble-mips
+test-ldouble-mips: build/mips/ld_test
+	@echo "Running long double test under qemu-mipsel..."
+	@$(QEMU_MIPS) ./build/mips/ld_test && echo "PASS: ld_test (mips)" || (echo "FAIL: ld_test (mips)"; exit 1)
+
+## rv64/arm32/thumb2 self-compile their runtime with skj-cc, so f80.o shares the
+## exact ABI of the test it links against.
+build/rv64/f80.s: runtime/f80.c build/skj-cc-rv64 | build/rv64
+	./build/skj-cc-rv64 -o $@ $<
+build/rv64/f80.o: build/rv64/f80.s | build/rv64
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+build/rv64/ld_test.s: tests/ldouble.c build/skj-cc-rv64 | build/rv64
+	./build/skj-cc-rv64 -o $@ $<
+build/rv64/ld_test.o: build/rv64/ld_test.s | build/rv64
+	$(RV64_AS) $(RV64_AS_ARCH) -o $@ $<
+build/rv64/ld_test: build/rv64/ld_test.o build/rv64/start.o build/rv64/f80.o
+	$(RV64_LD) -m elf64lriscv -o $@ build/rv64/start.o build/rv64/ld_test.o build/rv64/f80.o
+
+PHONY += test-ldouble-rv64
+test-ldouble-rv64: build/rv64/ld_test
+	@echo "Running long double test under qemu-riscv64..."
+	@$(QEMU_RV64) ./build/rv64/ld_test && echo "PASS: ld_test (rv64)" || (echo "FAIL: ld_test (rv64)"; exit 1)
+
+build/arm32/f80.s: runtime/f80.c build/skj-cc-arm32 | build/arm32
+	./build/skj-cc-arm32 -o $@ $<
+build/arm32/f80.o: build/arm32/f80.s | build/arm32
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+build/arm32/ld_test.s: tests/ldouble.c build/skj-cc-arm32 | build/arm32
+	./build/skj-cc-arm32 -o $@ $<
+build/arm32/ld_test.o: build/arm32/ld_test.s | build/arm32
+	$(ARM32_AS) $(ARM32_AS_ARCH) -o $@ $<
+build/arm32/ld_test: build/arm32/ld_test.o build/arm32/start.o build/arm32/f80.o
+	$(ARM32_LD) -o $@ build/arm32/start.o build/arm32/ld_test.o build/arm32/f80.o
+
+PHONY += test-ldouble-arm32
+test-ldouble-arm32: build/arm32/ld_test
+	@echo "Running long double test under qemu-arm (arm32)..."
+	@$(QEMU_ARM) ./build/arm32/ld_test && echo "PASS: ld_test (arm32)" || (echo "FAIL: ld_test (arm32)"; exit 1)
+
+build/thumb2/f80.s: runtime/f80.c build/skj-cc-thumb2 | build/thumb2
+	./build/skj-cc-thumb2 -o $@ $<
+build/thumb2/f80.o: build/thumb2/f80.s | build/thumb2
+	$(ARM32_AS) $(THUMB2_AS_ARCH) -o $@ $<
+build/thumb2/ld_test.s: tests/ldouble.c build/skj-cc-thumb2 | build/thumb2
+	./build/skj-cc-thumb2 -o $@ $<
+build/thumb2/ld_test.o: build/thumb2/ld_test.s | build/thumb2
+	$(ARM32_AS) $(THUMB2_AS_ARCH) -o $@ $<
+build/thumb2/ld_test: build/thumb2/ld_test.o build/arm32/start.o build/thumb2/f80.o
+	$(ARM32_LD) -o $@ build/arm32/start.o build/thumb2/ld_test.o build/thumb2/f80.o
+
+PHONY += test-ldouble-thumb2
+test-ldouble-thumb2: build/thumb2/ld_test
+	@echo "Running long double test under qemu-arm (thumb2)..."
+	@$(QEMU_ARM) ./build/thumb2/ld_test && echo "PASS: ld_test (thumb2)" || (echo "FAIL: ld_test (thumb2)"; exit 1)
+
+## Pascal `extended` (80-bit) integration test, focused so check-all gates the
+## Pascal long double path the way it gates the C one.  It reuses the host
+## Pascal runner on a single _real test: x86-64 exercises the native x87 path,
+## AArch64 the ir_soften_f80 software path (f80_host_a64.o supplies the helpers).
+PHONY += test-pc-ldouble-x86-64
+test-pc-ldouble-x86-64: build/skj-pc-x86-64 build/pascal_rt_host.o
+	@echo "Running Pascal extended test (x86-64 native x87)..."
+	@MODE=x64 PC=build/skj-pc-x86-64 RT=build/pascal_rt_host.o \
+	    NASM="$(X64_ASM)" ASMFLAGS="$(X64_ASMFLAGS)" CC="$(CC)" \
+	    sh tests/run-pc-host.sh tests/pascal_t262_extended_real.pas \
+	        tests/pascal_t263_extended_params_real.pas
+
+PHONY += test-pc-ldouble-arm64
+test-pc-ldouble-arm64: build/skj-pc-arm64 build/pascal_rt_host_a64.o build/f80_host_a64.o
+	@echo "Running Pascal extended test (AArch64 software 80-bit)..."
+	@MODE=a64 PC=build/skj-pc-arm64 RT=build/pascal_rt_host_a64.o \
+	    EXTRA="$(CURDIR)/build/f80_host_a64.o" \
+	    A64CC="$(A64_CC)" QEMU="$(QEMU_A64)" \
+	    sh tests/run-pc-host.sh tests/pascal_t262_extended_real.pas \
+	        tests/pascal_t263_extended_params_real.pas
+
 ## Native single-precision (IR_F32) integration test on x86-64
 F32_TEST_X64_SRC := tests/test_f32.c $(IR_SRC) $(BE_X64)
 build/test_f32_x64: $(F32_TEST_X64_SRC) ir/ir.h ir/target.h | build
@@ -9235,7 +9387,8 @@ PC_TMS9995_EXCLUDE := \
     pascal_t052_set_basic pascal_t053_set_compare pascal_t079_set_char_ops \
     pascal_t225_real pascal_t250_pi_real pascal_t253_read_real \
     pascal_t255_random_real pascal_t245_mathfn_real pascal_t247_realfmt_real \
-    pascal_t256_filereal_real \
+    pascal_t256_filereal_real pascal_t262_extended_real \
+    pascal_t263_extended_params_real \
     pascal_t073_overflow_add pascal_t075_overflow_disabled \
     pascal_t105_move pascal_t106_sizeof pascal_t119_arithmetic \
     pascal_t121_while_complex pascal_t124_shl_shr pascal_t146_str_builtin \
@@ -10169,8 +10322,16 @@ build/lib/riscv/obj/rng.o: runtime/rng.c runtime/rng.h build/skj-cc-rv build/skj
 	@./build/skj-cc-rv $(LIBC_CFLAGS_RV) -o build/lib/riscv/obj/rng.s runtime/rng.c
 	@./build/skj-as-rv -o $@ build/lib/riscv/obj/rng.s
 
+## The software 80-bit float library (printf's %Lf and any long double
+## arithmetic reference its __skj_f80_* helpers; the linker pulls it only when
+## something uses it).
+build/lib/riscv/obj/f80.o: runtime/f80.c build/skj-cc-rv build/skj-as-rv | build
+	@mkdir -p build/lib/riscv/obj
+	@./build/skj-cc-rv -o build/lib/riscv/obj/f80.s runtime/f80.c
+	@./build/skj-as-rv -o $@ build/lib/riscv/obj/f80.s
+
 build/lib/riscv/libc.a: build/skj-cc-rv build/skj-as-rv build/skj-ar \
-                        $(LIBC_SRC_FILES) $(LIBC_HDRS) build/lib/riscv/obj/rng.o build/rv/co_switch.o build/rv/setjmp.o | build
+                        $(LIBC_SRC_FILES) $(LIBC_HDRS) build/lib/riscv/obj/rng.o build/lib/riscv/obj/f80.o build/rv/co_switch.o build/rv/setjmp.o | build
 	@mkdir -p build/lib/riscv/obj
 	@for s in $(LIBC_SRCS); do \
 	    ./build/skj-cc-rv $(LIBC_CFLAGS_RV) -o build/lib/riscv/obj/$$s.s libc/$$s.c && \
@@ -10178,7 +10339,7 @@ build/lib/riscv/libc.a: build/skj-cc-rv build/skj-as-rv build/skj-ar \
 	    || exit 1; \
 	done
 	@rm -f $@
-	@./build/skj-ar rcs $@ $(addprefix build/lib/riscv/obj/,$(addsuffix .o,$(LIBC_SRCS))) build/lib/riscv/obj/rng.o build/rv/co_switch.o build/rv/setjmp.o
+	@./build/skj-ar rcs $@ $(addprefix build/lib/riscv/obj/,$(addsuffix .o,$(LIBC_SRCS))) build/lib/riscv/obj/rng.o build/lib/riscv/obj/f80.o build/rv/co_switch.o build/rv/setjmp.o
 
 build/mips/setjmp.o: runtime/setjmp_mips.S build/skj-as-mips | build/mips
 	./build/skj-as-mips -o $@ $<
@@ -10188,8 +10349,14 @@ build/lib/mips/obj/rng.o: runtime/rng.c runtime/rng.h build/skj-cc-mips build/sk
 	@./build/skj-cc-mips $(LIBC_CFLAGS_MIPS) -o build/lib/mips/obj/rng.s runtime/rng.c
 	@./build/skj-as-mips -o $@ build/lib/mips/obj/rng.s
 
+## The software 80-bit float library (see the RISC-V rule above).
+build/lib/mips/obj/f80.o: runtime/f80.c build/skj-cc-mips build/skj-as-mips | build
+	@mkdir -p build/lib/mips/obj
+	@./build/skj-cc-mips -o build/lib/mips/obj/f80.s runtime/f80.c
+	@./build/skj-as-mips -o $@ build/lib/mips/obj/f80.s
+
 build/lib/mips/libc.a: build/skj-cc-mips build/skj-as-mips build/skj-ar \
-                       $(LIBC_SRC_FILES) $(LIBC_HDRS) build/lib/mips/obj/rng.o build/mips/co_switch.o build/mips/setjmp.o | build
+                       $(LIBC_SRC_FILES) $(LIBC_HDRS) build/lib/mips/obj/rng.o build/lib/mips/obj/f80.o build/mips/co_switch.o build/mips/setjmp.o | build
 	@mkdir -p build/lib/mips/obj
 	@for s in $(LIBC_SRCS); do \
 	    ./build/skj-cc-mips $(LIBC_CFLAGS_MIPS) -o build/lib/mips/obj/$$s.s libc/$$s.c && \
@@ -10197,7 +10364,7 @@ build/lib/mips/libc.a: build/skj-cc-mips build/skj-as-mips build/skj-ar \
 	    || exit 1; \
 	done
 	@rm -f $@
-	@./build/skj-ar rcs $@ $(addprefix build/lib/mips/obj/,$(addsuffix .o,$(LIBC_SRCS))) build/lib/mips/obj/rng.o build/mips/co_switch.o build/mips/setjmp.o
+	@./build/skj-ar rcs $@ $(addprefix build/lib/mips/obj/,$(addsuffix .o,$(LIBC_SRCS))) build/lib/mips/obj/rng.o build/lib/mips/obj/f80.o build/mips/co_switch.o build/mips/setjmp.o
 
 ## fini.o: exit/atexit and the finalizer the crt calls when main returns.  It
 ## is force-linked (not archived) so the crt's weak __libc_fini reference
@@ -11982,7 +12149,7 @@ check-all: check check-cc check-cc-x86-64 check-cc-arm64 check-cc-rv check-cc-rv
            check-x86-oracle check-arm64-oracle check-rv-oracle check-jit \
            test-jit-trap \
            test-jit-arena test-fs \
-           test-gc test-coro test-threads test-mips-sys \
+           test-gc test-f80 test-coro test-threads test-mips-sys \
            test-fpu test-fpu-rv test-fpu-rv64 test-fpu-x86-64 test-fpu-arm64 test-fpu-arm32 test-fpu-thumb2 test-fpu-tms9995 \
            test-tms9900 \
            test-f32-diff \
@@ -11990,6 +12157,9 @@ check-all: check check-cc check-cc-x86-64 check-cc-arm64 check-cc-rv check-cc-rv
            test-ops test-ops-rv test-ops-rv64 test-ops-x86-64 test-ops-arm64 test-ops-arm32 test-ops-thumb2 \
            test-threaded test-threaded-rv test-threaded-x86-64 test-threaded-arm64 \
            check-rvas check-x86-64as check-aarch64as test-ld-x86-64 test-ld-arm64 \
+           test-ldouble-x86-64 test-ldouble-arm64 test-ldouble-rv test-ldouble-mips \
+           test-ldouble-rv64 test-ldouble-arm32 test-ldouble-thumb2 \
+           test-pc-ldouble-x86-64 test-pc-ldouble-arm64 \
            test-cc-driver-x86-64 test-cc-driver-arm64 check-cc-rv-skj \
            test-cc-rv-loc test-kp-rv-loc test-kp-rv-dwarf test-kp-rv-trap-backtrace test-pc-loc test-moo-loc \
            test-dwarf-line test-rv-stt-func test-rv-debug-sections \

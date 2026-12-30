@@ -7,6 +7,19 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 80-bit extended precision.  `extended` is a true 80-bit type on every target
+   but ColdFire/m68k: native x87 on x86-64 (PC_F80_NATIVE), and the shared
+   ir_soften_f80 software path (runtime/f80.c) everywhere else.  The Makefile
+   defines PC_HAS_F80 per target, and PC_F80_NATIVE on x86-64 only.  Without
+   them `extended` stays a 64-bit alias of `real`, the behaviour kept on
+   ColdFire, so a build that never defines the macros is unchanged. */
+#ifndef PC_HAS_F80
+#define PC_HAS_F80 0
+#endif
+#ifndef PC_F80_NATIVE
+#define PC_F80_NATIVE 0
+#endif
+
 /****************************************************************
  * Convenience wrappers
  ****************************************************************/
@@ -98,8 +111,9 @@ static int temp_is_ptr_cap;
 static unsigned char *temp_is_i64;
 static int temp_is_i64_cap;
 
-/* Per-temp float kind: 0 = integer, 1 = double (fw 0), 2 = single (FWIDTH_F32).
-   Drives the float opcodes, argument width tags and conversions. */
+/* Per-temp float kind: 0 = integer, 1 = double (fw 0), 2 = single (FWIDTH_F32),
+   3 = extended (FWIDTH_F80).  Drives the float opcodes, argument width tags and
+   conversions. */
 static unsigned char *temp_fkind;
 static int temp_fkind_cap;
 
@@ -163,7 +177,7 @@ is_i64(int t)
 }
 
 /* Mark temp t as a float value of the given IR width tag (0 = double,
-   FWIDTH_F32 = single). */
+   FWIDTH_F32 = single, FWIDTH_F80 = extended). */
 static void
 mark_float(int t, int fw)
 {
@@ -179,7 +193,8 @@ mark_float(int t, int fw)
         memset(temp_fkind + temp_fkind_cap, 0, nc - temp_fkind_cap);
         temp_fkind_cap = nc;
     }
-    temp_fkind[t] = (unsigned char)(fw == FWIDTH_F32 ? 2 : 1);
+    temp_fkind[t] = (unsigned char)(fw == FWIDTH_F80 ? 3
+                                  : fw == FWIDTH_F32 ? 2 : 1);
 }
 
 static int
@@ -188,12 +203,42 @@ is_float(int t)
     return t >= 0 && t < temp_fkind_cap && temp_fkind[t];
 }
 
-/* The IR width tag of a float temp: 0 for double, FWIDTH_F32 for single. */
+/* The IR width tag of a float temp: 0 for double, FWIDTH_F32 for single,
+   FWIDTH_F80 for extended. */
 static int
 float_fw(int t)
 {
-    return (t >= 0 && t < temp_fkind_cap && temp_fkind[t] == 2)
-           ? FWIDTH_F32 : 0;
+    if (t >= 0 && t < temp_fkind_cap) {
+        if (temp_fkind[t] == 3)
+            return FWIDTH_F80;
+        if (temp_fkind[t] == 2)
+            return FWIDTH_F32;
+    }
+    return 0;
+}
+
+/* The IR conversion opcode from one float width tag to another (both of
+   FWIDTH_F32 / 0 (double) / FWIDTH_F80, and distinct). */
+static int
+float_conv_op(int fromfw, int tofw)
+{
+    if (tofw == FWIDTH_F80)
+        return fromfw == FWIDTH_F32 ? IR_F32TOF80 : IR_F64TOF80;
+    if (fromfw == FWIDTH_F80)
+        return tofw == FWIDTH_F32 ? IR_F80TOF32 : IR_F80TOF64;
+    return tofw == FWIDTH_F32 ? IR_F64TOF32 : IR_F32TOF64;
+}
+
+/* The common float width of two float width tags: extended dominates double,
+   double dominates single.  Used to promote the operands of a binary op. */
+static int
+float_common(int lfw, int rfw)
+{
+    if (lfw == FWIDTH_F80 || rfw == FWIDTH_F80)
+        return FWIDTH_F80;
+    if (lfw == FWIDTH_F32 && rfw == FWIDTH_F32)
+        return FWIDTH_F32;
+    return 0;
 }
 
 /* Address / pointer emit helpers, width-correct for the target.  Each returns
@@ -295,8 +340,9 @@ to_i32(int t)
 }
 
 /* Coerce a value to a floating-point temp of IR width tag fw (0 = double,
-   FWIDTH_F32 = single).  An integer is converted with IR_ITOF; a float of the
-   other width is narrowed or widened with IR_F32TOF64 / IR_F64TOF32. */
+   FWIDTH_F32 = single, FWIDTH_F80 = extended).  An integer is converted with
+   IR_ITOF; a float of another width is narrowed or widened with the width
+   conversion opcode float_conv_op picks. */
 static int
 to_float(int t, int fw)
 {
@@ -313,7 +359,7 @@ to_float(int t, int fw)
     }
     if (float_fw(t) == fw)
         return t;
-    ins = emit(fw == FWIDTH_F32 ? IR_F64TOF32 : IR_F32TOF64);
+    ins = emit(float_conv_op(float_fw(t), fw));
     ins->dst = new_temp();
     ins->a = t;
     ins->imm = fw;
@@ -550,7 +596,10 @@ static int ret_is_float;        /* the current function returns a real */
 static int ret_fw;              /* its float width tag when ret_is_float */
 static int ret_is_str;          /* the current function returns a heap string */
 static int ret_is_compound;     /* returns a record or fixed array (via sret) */
-static int ret_ptr_slot;        /* hidden sret pointer slot when ret_is_compound */
+static int ret_f80_mem;         /* returns an extended through the hidden pointer
+                                   (a software-f80 target: no st0 to return in) */
+static int ret_ptr_slot;        /* hidden sret pointer slot when a result is
+                                   returned via the caller's buffer */
 static const char *ret_type_name;   /* its declared return type when ret_is_str */
 static int exit_label;
 
@@ -669,7 +718,8 @@ is_file_type_name(const char *name)
 }
 
 /* Is a type name a floating-point scalar, and if so its IR width tag?
-   real/double/float/extended are double (fw 0); single is f32 (FWIDTH_F32).
+   real/double/float are double (fw 0); single/shortreal are f32 (FWIDTH_F32);
+   extended is 80-bit (FWIDTH_F80) on a target that supports it, else double.
    Returns -1 when the name is not a float type. */
 static int
 float_fw_of_name(const char *name)
@@ -678,8 +728,10 @@ float_fw_of_name(const char *name)
 
     if (!name)
         return -1;
+    if (strcmp(name, "extended") == 0)
+        return PC_HAS_F80 ? FWIDTH_F80 : 0;
     if (strcmp(name, "real") == 0 || strcmp(name, "double") == 0 ||
-        strcmp(name, "float") == 0 || strcmp(name, "extended") == 0)
+        strcmp(name, "float") == 0)
         return 0;
     if (strcmp(name, "single") == 0 || strcmp(name, "shortreal") == 0)
         return FWIDTH_F32;
@@ -782,6 +834,8 @@ type_bytes(const char *name)
     if (is_i64_type_name(name))
         return 8;
     fw = float_fw_of_name(name);
+    if (fw == FWIDTH_F80)
+        return 16;              /* extended: 10-byte image in a 16-byte slot */
     if (fw == 0)
         return 8;               /* double / real */
     if (fw == FWIDTH_F32)
@@ -1254,6 +1308,36 @@ lower_const64(long long v)
     return ins->dst;
 }
 
+/* Bake a double into the 80-bit extended image through the shared soft-float
+   library linked into the compiler, returning the mantissa word (bytes 0..7)
+   and the sign/exponent half (bytes 8..9) as the two words an IR_F80 global
+   initializer carries.  A real literal reaches the lexer as a double, so an
+   extended constant carries double precision at the source level; its runtime
+   arithmetic is still full 80-bit. */
+void skj_f80_from_double(void *out, double v);   /* runtime/f80.c */
+
+static void
+pc_f80_literal(double v, int64_t *mant, int64_t *se)
+{
+#if PC_HAS_F80
+    unsigned char img[16];
+    unsigned long long m = 0;
+    int i;
+
+    skj_f80_from_double(img, v);
+    for (i = 0; i < 8; i++)
+        m |= (unsigned long long)img[i] << (8 * i);
+    *mant = (int64_t)m;
+    *se = (int64_t)(img[8] | (img[9] << 8));
+#else
+    /* `extended` is a 64-bit alias here, so this is never reached; the stub
+       keeps the unused soft-float helper out of the link. */
+    (void)v;
+    *mant = 0;
+    *se = 0;
+#endif
+}
+
 /* Materialise a floating-point constant: emit a read-only global holding the
    bit pattern, then load it (IR_FLD, width in imm). */
 static int
@@ -1269,15 +1353,20 @@ lower_real_const(double v, int fw)
     g->name = arena_strdup(lower_arena, namebuf);
     g->is_local = 1;
     g->is_rodata = 1;
-    g->init_ivals = arena_alloc(lower_arena, sizeof(int64_t));
-    if (fw == FWIDTH_F32) {
+    if (fw == FWIDTH_F80) {
+        g->init_ivals = arena_alloc(lower_arena, 2 * sizeof(int64_t));
+        g->base_type = IR_F80;
+        pc_f80_literal(v, &g->init_ivals[0], &g->init_ivals[1]);
+    } else if (fw == FWIDTH_F32) {
         union { float f; int32_t i; } u;
         u.f = (float)v;
+        g->init_ivals = arena_alloc(lower_arena, sizeof(int64_t));
         g->base_type = IR_F32;
         g->init_ivals[0] = u.i;
     } else {
         union { double d; int64_t i; } u;
         u.d = v;
+        g->init_ivals = arena_alloc(lower_arena, sizeof(int64_t));
         g->base_type = IR_F64;
         g->init_ivals[0] = u.i;
     }
@@ -1899,7 +1988,7 @@ lvalue_type_name(struct node *n)
         struct sym *s;
         /* the enclosing function's name denotes its result variable; this
            takes priority over the function's own symbol in the table */
-        if (cur_func_name && (ret_slot >= 0 || ret_is_compound) &&
+        if (cur_func_name && (ret_slot >= 0 || ret_is_compound || ret_f80_mem) &&
             strcmp(n->name, cur_func_name) == 0)
             return ret_type_name;
         s = find_sym(n->name);
@@ -1962,7 +2051,7 @@ lower_lvalue_addr(struct node *n)
            compound result lives in the caller, reached through the sret
            pointer; a scalar/string result has a local home slot. */
         if (cur_func_name && strcmp(n->name, cur_func_name) == 0) {
-            if (ret_is_compound)
+            if (ret_is_compound || ret_f80_mem)
                 return emit_load_ptr(ret_ptr_slot);
             if (ret_slot >= 0)
                 return emit_adl(ret_slot);
@@ -2926,9 +3015,20 @@ lower_expr(struct node *n)
            result variable, it is not a recursive call.  This takes priority
            over the function's symbol in the table. */
         if (cur_func_name && strcmp(n->name, cur_func_name) == 0 &&
-            (ret_slot >= 0 || ret_is_compound)) {
+            (ret_slot >= 0 || ret_is_compound || ret_f80_mem)) {
             if (ret_is_compound)
                 return emit_load_ptr(ret_ptr_slot);
+            if (ret_f80_mem) {
+                /* the extended result lives in the caller's buffer; load its
+                   value through the hidden pointer */
+                int p = emit_load_ptr(ret_ptr_slot);
+                ins = emit(IR_FLD);
+                ins->dst = new_temp();
+                ins->a = p;
+                ins->imm = FWIDTH_F80;
+                mark_float(ins->dst, FWIDTH_F80);
+                return ins->dst;
+            }
             if (ret_is_float) {
                 ins = emit(IR_FLDL);
                 ins->dst = new_temp();
@@ -2962,6 +3062,23 @@ lower_expr(struct node *n)
         if (s->is_func) {
             if (s->decl && s->decl->kind == N_FUNCDECL) {
                 int rfw = float_fw_of_name(s->decl->sval);
+                if (rfw == FWIDTH_F80 && !PC_F80_NATIVE) {
+                    /* software extended result: pass a hidden result buffer,
+                       then load the extended value the callee wrote there */
+                    struct ir_insn *fl;
+                    int sret_slot = alloc_slot(16);
+                    int cargs[1];
+                    int raddr;
+                    cargs[0] = emit_adl(sret_slot);
+                    emit_call(n->name, cargs, 1);
+                    raddr = emit_adl(sret_slot);
+                    fl = emit(IR_FLD);
+                    fl->dst = new_temp();
+                    fl->a = raddr;
+                    fl->imm = FWIDTH_F80;
+                    mark_float(fl->dst, FWIDTH_F80);
+                    return fl->dst;
+                }
                 if (rfw >= 0)
                     return emit_call_retf(n->name, NULL, 0, rfw);
                 if (is_i64_type_name(s->decl->sval))
@@ -3271,9 +3388,8 @@ lower_expr(struct node *n)
            common width (double if either is double) and pick the float opcode.
            A comparison yields a 32-bit boolean. */
         if (is_float(l) || is_float(r) || n->op == T_SLASH) {
-            int w = (is_float(l) ? float_fw(l) : 0) == FWIDTH_F32 &&
-                    (is_float(r) ? float_fw(r) : 0) == FWIDTH_F32
-                    ? FWIDTH_F32 : 0;
+            int w = float_common(is_float(l) ? float_fw(l) : 0,
+                                  is_float(r) ? float_fw(r) : 0);
             int fop;
             l = to_float(l, w);
             r = to_float(r, w);
@@ -4331,6 +4447,17 @@ lower_call(struct node *n)
            retained (a plain store would hand the caller a value it then frees,
            dropping a reference it never owned), and a real, int64, or 32-bit
            result each stores through its own width. */
+        if (n->b && cur_func_name && ret_f80_mem) {
+            /* an extended result returned through the hidden pointer */
+            int val = to_float(lower_expr(n->b), FWIDTH_F80);
+            int p = emit_load_ptr(ret_ptr_slot);
+            ins = emit(IR_FSD);
+            ins->a = p;
+            ins->b = val;
+            ins->imm = FWIDTH_F80;
+            emit_jmp(exit_label);
+            return 0;
+        }
         if (n->b && cur_func_name && ret_slot >= 0) {
             if (ret_is_str) {
                 int src = lower_str_addr(n->b);
@@ -5501,6 +5628,13 @@ user_call:
         int sret_is = callee && callee->decl &&
                       callee->decl->kind == N_FUNCDECL &&
                       type_is_sret(callee->decl->sval);
+        /* an extended result on a software-f80 target comes back through a
+           caller buffer, like a compound, but the call expression yields the
+           loaded extended value rather than the buffer's address */
+        int f80_ret = callee && callee->decl &&
+                      callee->decl->kind == N_FUNCDECL &&
+                      float_fw_of_name(callee->decl->sval) == FWIDTH_F80 &&
+                      !PC_F80_NATIVE;
         int sret_slot = -1;
 
         if (callee && callee->ir_name)
@@ -5518,6 +5652,9 @@ user_call:
             if (type_has_managed(callee->decl->sval))
                 emit_managed_walk(emit_adl(sret_slot),
                                   callee->decl->sval, MGD_NULL);
+            args[nargs++] = emit_adl(sret_slot);
+        } else if (f80_ret) {
+            sret_slot = alloc_slot(16);          /* the extended result buffer */
             args[nargs++] = emit_adl(sret_slot);
         }
 
@@ -5572,6 +5709,23 @@ user_call:
                          !(resolve_type(p->sval) &&
                            resolve_type(p->sval)->is_scalar))
                     pass_addr = 1;
+                /* an extended value/const parameter is passed as a pointer to a
+                   16-byte caller copy (the callee copies it into its own
+                   local): materialize the argument's value and pass its
+                   address, whether the argument is a variable or an
+                   expression. */
+                if (p && p->op != 1 && p->sval &&
+                    float_fw_of_name(p->sval) == FWIDTH_F80) {
+                    int fv = to_float(lower_expr(arg),
+                                      float_fw_of_name(p->sval));
+                    int fs = alloc_slot(16);
+                    struct ir_insn *st = emit(IR_FSTL);
+                    st->a = fv;
+                    st->slot = fs;
+                    st->imm = FWIDTH_F80;
+                    args[slot] = emit_adl(fs);
+                    continue;
+                }
                 if (pass_addr && p && p->sval &&
                     resolve_type(p->sval) &&
                     resolve_type(p->sval)->is_set) {
@@ -5628,6 +5782,20 @@ user_call:
                is the value of the call expression */
             emit_call(call_name, args, nargs);
             return emit_adl(sret_slot);
+        }
+        if (f80_ret) {
+            /* void call; the callee wrote the extended result into our buffer,
+               so load its value from there */
+            struct ir_insn *fl;
+            int raddr;
+            emit_call(call_name, args, nargs);
+            raddr = emit_adl(sret_slot);
+            fl = emit(IR_FLD);
+            fl->dst = new_temp();
+            fl->a = raddr;
+            fl->imm = FWIDTH_F80;
+            mark_float(fl->dst, FWIDTH_F80);
+            return fl->dst;
         }
         if (callee && callee->decl &&
             callee->decl->kind == N_FUNCDECL) {
@@ -5905,6 +6073,21 @@ lower_stmt_inner(struct node *n)
         if (n->a->kind != N_NAME)
             die("lower:%d: assignment to non-name", n->line);
         lhs_name = n->a->name;
+
+        /* function return: assignment to an extended result returned through
+           the hidden pointer (software-f80 target).  The result has no local
+           home slot, so store the value through the hidden pointer. */
+        if (cur_func_name && strcmp(lhs_name, cur_func_name) == 0 &&
+            ret_f80_mem) {
+            int p;
+            val = to_float(lower_expr(n->b), FWIDTH_F80);
+            p = emit_load_ptr(ret_ptr_slot);
+            ins = emit(IR_FSD);
+            ins->a = p;
+            ins->b = val;
+            ins->imm = FWIDTH_F80;
+            return;
+        }
 
         /* function return: assignment to function name */
         if (cur_func_name &&
@@ -6383,7 +6566,7 @@ lower_function(struct node *decl, int is_func,
     const char *saved_func_name;
     int saved_ret_slot, saved_exit_label, saved_nloops, saved_nwith;
     int saved_ret_is_i64, saved_ret_is_float, saved_ret_fw, saved_ret_is_str;
-    int saved_ret_is_compound, saved_ret_ptr_slot;
+    int saved_ret_is_compound, saved_ret_ptr_slot, saved_ret_f80_mem;
     const char *saved_ret_type_name;
     const char *ir_name = decl->name;
     int is_sret;
@@ -6414,6 +6597,7 @@ lower_function(struct node *decl, int is_func,
     saved_ret_fw = ret_fw;
     saved_ret_is_str = ret_is_str;
     saved_ret_is_compound = ret_is_compound;
+    saved_ret_f80_mem = ret_f80_mem;
     saved_ret_ptr_slot = ret_ptr_slot;
     saved_ret_type_name = ret_type_name;
     saved_exit_label = exit_label;
@@ -6444,7 +6628,11 @@ lower_function(struct node *decl, int is_func,
     /* hidden sret parameter (passed as a pointer, before every other
        argument): the caller's address for a record or array returned by
        value.  The callee writes its result through this pointer. */
-    is_sret = is_func && type_is_sret(decl->sval);
+    /* An extended result on a software-f80 target has no x87 stack to return
+       in, so it rides the same hidden result pointer a compound return uses. */
+    ret_f80_mem = is_func && float_fw_of_name(decl->sval) == FWIDTH_F80 &&
+                  !PC_F80_NATIVE;
+    is_sret = (is_func && type_is_sret(decl->sval)) || ret_f80_mem;
     if (is_sret) {
         ret_ptr_slot = alloc_slot(PC_PTR_BYTES);
         nparams++;
@@ -6476,6 +6664,12 @@ lower_function(struct node *decl, int is_func,
         if (p->sval && find_type(p->sval) && !is_strlike_type_name(p->sval) &&
             !(resolve_type(p->sval) && resolve_type(p->sval)->is_scalar))
             is_compound = 1;
+        /* an extended parameter is 16 bytes, too wide for a float register, so
+           a by-value (or const) extended arrives as a pointer to a caller copy
+           and is copied to a local below, like a compound value parameter; a
+           `var extended` is an ordinary by-reference parameter. */
+        int is_f80_param = p->op != 1 && !is_compound &&
+                           float_fw_of_name(p->sval) == FWIDTH_F80;
         if (p->op == 1)
             s.is_var_param = 1;
         else if (p->op == 2 && is_compound)
@@ -6484,7 +6678,7 @@ lower_function(struct node *decl, int is_func,
            compound-typed parameter (see the pass_addr rule in lower_call),
            so the incoming slot is pointer-sized.  A compound value parameter
            arrives as an address and is copied to a local below. */
-        receives_addr = (p->op == 1) || is_compound;
+        receives_addr = (p->op == 1) || is_compound || is_f80_param;
         pfw = (!receives_addr) ? float_fw_of_name(p->sval) : -1;
         if (pfw >= 0) {
             /* A real passed by value rides a float register; its home slot is
@@ -6526,18 +6720,23 @@ lower_function(struct node *decl, int is_func,
     /* function return value slot */
     if (is_func) {
         cur_func_name = decl->name;
-        ret_is_compound = is_sret;
+        /* a true compound (record/array) uses sret; an extended-via-memory
+           result reuses the same hidden pointer but keeps float semantics */
+        ret_is_compound = is_func && type_is_sret(decl->sval);
         ret_is_i64 = is_i64_type_name(decl->sval);
         ret_fw = float_fw_of_name(decl->sval);
-        ret_is_float = ret_fw >= 0;
+        /* an extended result returns on the x87 stack where native (ret_fw as a
+           float return), else through the hidden pointer (ret_f80_mem) */
+        ret_is_float = ret_fw >= 0 && !ret_f80_mem;
         ret_is_str = is_strlike_type_name(decl->sval);
         ret_type_name = decl->sval;
-        /* a compound result lives in the caller via ret_ptr_slot; only a
-           scalar/string result needs its own home slot */
+        /* a compound or extended-via-memory result lives in the caller via
+           ret_ptr_slot; only a scalar/string result needs its own home slot */
         ret_slot = is_sret ? -1 : alloc_slot(type_bytes(decl->sval));
     } else {
         cur_func_name = NULL;
         ret_is_compound = 0;
+        ret_f80_mem = 0;
         ret_is_i64 = 0;
         ret_is_float = 0;
         ret_is_str = 0;
@@ -6598,7 +6797,15 @@ lower_function(struct node *decl, int is_func,
 
     /* init return slot to 0 (a compound result is pre-initialized by the
        caller through the sret pointer, so it has no local slot to clear) */
-    if (is_func && !ret_is_compound) {
+    if (is_func && ret_f80_mem) {
+        /* clear the caller's extended result buffer through the hidden ptr */
+        int p = emit_load_ptr(ret_ptr_slot);
+        int zero = lower_real_const(0.0, FWIDTH_F80);
+        ins = emit(IR_FSD);
+        ins->a = p;
+        ins->b = zero;
+        ins->imm = FWIDTH_F80;
+    } else if (is_func && !ret_is_compound) {
         if (ret_is_float) {
             int zero = lower_real_const(0.0, ret_fw);
             ins = emit(IR_FSTL);
@@ -6661,6 +6868,33 @@ lower_function(struct node *decl, int is_func,
                 emit_managed_walk(dst_addr, p->sval, MGD_RETAIN);
             ps->slot = copy_slot;
             ps->is_var_param = 0;
+        }
+    }
+
+    /* extended value/const params: the incoming slot holds a pointer to the
+       caller's copy; copy its 16 bytes into a real extended local and rebind
+       the symbol, so the rest of the body accesses an ordinary extended slot. */
+    for (p = decl->a; p; p = p->next) {
+        if (p->op == 1 || !p->sval ||
+            float_fw_of_name(p->sval) != FWIDTH_F80)
+            continue;
+        if (resolve_type(p->sval) && !resolve_type(p->sval)->is_scalar)
+            continue;                       /* a compound was handled above */
+        {
+            struct sym *ps = find_sym(p->name);
+            int copy_slot = alloc_slot(16);
+            int src = emit_load_ptr(ps->slot);
+            struct ir_insn *li = emit(IR_FLD);    /* value <- *src (extended) */
+            struct ir_insn *si;
+            li->dst = new_temp();
+            li->a = src;
+            li->imm = FWIDTH_F80;
+            mark_float(li->dst, FWIDTH_F80);
+            si = emit(IR_FSTL);                   /* local slot <- value */
+            si->a = li->dst;
+            si->slot = copy_slot;
+            si->imm = FWIDTH_F80;
+            ps->slot = copy_slot;
         }
     }
 
@@ -6737,8 +6971,8 @@ lower_function(struct node *decl, int is_func,
         }
 
     /* emit return */
-    if (is_func && ret_is_compound) {
-        /* the result was written through the sret pointer; the caller holds
+    if (is_func && (ret_is_compound || ret_f80_mem)) {
+        /* the result was written through the hidden pointer; the caller holds
            the destination address, so no value is returned in a register */
         emit(IR_RET);
     } else if (is_func) {
@@ -6790,6 +7024,7 @@ lower_function(struct node *decl, int is_func,
     ret_fw = saved_ret_fw;
     ret_is_str = saved_ret_is_str;
     ret_is_compound = saved_ret_is_compound;
+    ret_f80_mem = saved_ret_f80_mem;
     ret_ptr_slot = saved_ret_ptr_slot;
     ret_type_name = saved_ret_type_name;
     exit_label = saved_exit_label;
@@ -6849,7 +7084,9 @@ lower_program(struct arena *a, struct node *ast)
         g->base_type = PC_SCALAR_IR;
         {
             int gfw = d->sval ? float_fw_of_name(d->sval) : -1;
-            if (gfw == FWIDTH_F32) {
+            if (gfw == FWIDTH_F80) {
+                g->base_type = IR_F80;
+            } else if (gfw == FWIDTH_F32) {
                 g->base_type = IR_F32;
             } else if (gfw == 0) {
                 g->base_type = IR_F64;
@@ -6972,14 +7209,20 @@ lower_program(struct arena *a, struct node *ast)
         } else if (d->a && is_float_type_name(d->sval)) {
             double dv = d->a->kind == N_REAL ? d->a->fval
                                              : (double)const_eval(d->a);
-            g->init_ivals = arena_zalloc(lower_arena, sizeof(*g->init_ivals));
-            if (float_fw_of_name(d->sval) == FWIDTH_F32) {
+            int gfw = float_fw_of_name(d->sval);
+            if (gfw == FWIDTH_F80) {
+                g->init_ivals = arena_zalloc(lower_arena,
+                                             2 * sizeof(*g->init_ivals));
+                pc_f80_literal(dv, &g->init_ivals[0], &g->init_ivals[1]);
+            } else if (gfw == FWIDTH_F32) {
                 union { float f; int32_t i; } u;
                 u.f = (float)dv;
+                g->init_ivals = arena_zalloc(lower_arena, sizeof(*g->init_ivals));
                 g->init_ivals[0] = u.i;
             } else {
                 union { double d; int64_t i; } u;
                 u.d = dv;
+                g->init_ivals = arena_zalloc(lower_arena, sizeof(*g->init_ivals));
                 g->init_ivals[0] = u.i;
             }
             g->init_count = 1;

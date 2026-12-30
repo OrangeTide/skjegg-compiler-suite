@@ -707,6 +707,7 @@ global_elsz(struct ir_global *g)
     case IR_I8:  return 1;
     case IR_I16: return 2;
     case IR_F64: case IR_I64: return 8;
+    case IR_F80: return 16;     /* 80-bit extended in a 16-byte slot */
     default:     return 4;
     }
 }
@@ -836,6 +837,13 @@ build_image(struct ir_global *g, unsigned char *buf, int total)
     if (g->init_string) {
         if (g->init_strlen > 0)
             memcpy(buf, g->init_string, (size_t)g->init_strlen);
+        return;
+    }
+    if (g->base_type == IR_F80) {
+        /* 80-bit extended: 10-byte little-endian image (mantissa, sign/exp) in
+           the 16-byte slot; wasm memory is little-endian, so put_le is exact. */
+        put_le(buf, 0, (uint64_t)g->init_ivals[0], 8);
+        put_le(buf, 8, (uint64_t)(g->init_ivals[1] & 0xffff), 2);
         return;
     }
     for (k = 0; k < g->init_count; k++) {

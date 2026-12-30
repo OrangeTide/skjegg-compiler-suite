@@ -6,6 +6,45 @@ notes; the detail there is shallower than for recent releases.
 
 ## December 2026
 
+### 0.83.0
+
+#### Added
+- C `long double` is now a true 80-bit extended type on every target except
+  m68k (where it stays 64-bit). On x86-64 it compiles to native x87
+  instructions. On the other targets (AArch64, RISC-V RV32 and RV64, MIPS,
+  ARM32 and Thumb-2) it runs through a software 80-bit float library, so an
+  extended value carries its full precision rather than aliasing to `double`.
+  Passing and returning a `long double` by value works on every f80 target: a
+  value argument is passed as a pointer to a 16-byte caller copy, and a result
+  comes back in x87 `st0` where native, otherwise through a hidden result
+  pointer.
+- `printf` and its family format `long double` with the `L` length modifier:
+  `%Lf`, `%Le`, `%Lg` (and their variants) print an extended value at full
+  precision from the freestanding libc.
+- Pascal `extended` is now a true 80-bit type, matching the C `long double`
+  support above (native x87 on x86-64, software 80-bit elsewhere). `real`,
+  `double` and `float` stay 64-bit; `single` and `shortreal` stay 32-bit. An
+  `extended` value may be a local, a global, a constant, and the operand of any
+  arithmetic or comparison, and converts to and from the other float types and
+  the integer types. An `extended` works as a value, `const` or `var`
+  parameter, and as a function result, on every f80 target: a value or `const`
+  parameter arrives as a pointer to a 16-byte caller copy, and a result returns
+  in x87 `st0` where native, otherwise through a hidden result pointer. On
+  ColdFire `extended` stays a 64-bit alias of `real`, as before.
+
+#### Changed
+- `vendor.sh` now generates `skjegg.mk` as a standalone Makefile rather than an
+  includable fragment. Build it directly with `make -f skjegg.mk`; the default
+  goal builds every selected tool. It is a template: the configuration knobs
+  (`SKJEGG`, `BUILD`, `CC`, `CFLAGS`, and the cross tools a selection needs) are
+  `@TOKEN@` placeholders in one config section at the top, which a consumer
+  substitutes for its environment with `sed` or `envsubst`. The header lists the
+  recommended values and a ready substitution command. Every section is wrapped
+  in a named `# BEGIN skjegg: <name>` / `# END skjegg: <name>` fence, so a
+  consumer can find or slice one rule with a regex. A project that embedded the
+  previous `include skjegg.mk` fragment substitutes the template and builds with
+  `make -f` instead.
+
 ### 0.82.0
 
 A packaging and hardening release. The freestanding Kobold tier, the in-guest

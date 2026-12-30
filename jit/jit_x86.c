@@ -302,6 +302,26 @@ void mc_cvtss2sd_load(struct mc *m, int d, int b, int32_t o) { x_cvtss2sd_load(m
 void mc_movq_from_xmm(struct mc *m, int d, int s) { x_movq_from_xmm(m->c, d, s); }
 void mc_movq_to_xmm(struct mc *m, int d, int s) { x_movq_to_xmm(m->c, d, s); }
 
+/* x87 (80-bit extended / long double). */
+void mc_fld_t(struct mc *m, int b, int32_t o)    { x_fld_t(m->c, b, o); }
+void mc_fstp_t(struct mc *m, int b, int32_t o)   { x_fstp_t(m->c, b, o); }
+void mc_fld64(struct mc *m, int b, int32_t o)    { x_fld64(m->c, b, o); }
+void mc_fstp64(struct mc *m, int b, int32_t o)   { x_fstp64(m->c, b, o); }
+void mc_fld32(struct mc *m, int b, int32_t o)    { x_fld32(m->c, b, o); }
+void mc_fstp32(struct mc *m, int b, int32_t o)   { x_fstp32(m->c, b, o); }
+void mc_fild32(struct mc *m, int b, int32_t o)   { x_fild32(m->c, b, o); }
+void mc_fild64(struct mc *m, int b, int32_t o)   { x_fild64(m->c, b, o); }
+void mc_fisttp32(struct mc *m, int b, int32_t o) { x_fisttp32(m->c, b, o); }
+void mc_fisttp64(struct mc *m, int b, int32_t o) { x_fisttp64(m->c, b, o); }
+void mc_fchs(struct mc *m)     { x_fchs(m->c); }
+void mc_fabs(struct mc *m)     { x_fabs(m->c); }
+void mc_faddp(struct mc *m)    { x_faddp(m->c); }
+void mc_fsubp(struct mc *m)    { x_fsubp(m->c); }
+void mc_fmulp(struct mc *m)    { x_fmulp(m->c); }
+void mc_fdivp(struct mc *m)    { x_fdivp(m->c); }
+void mc_fucomip1(struct mc *m) { x_fucomip1(m->c); }
+void mc_fpop(struct mc *m)     { x_fpop(m->c); }
+
 /****************************************************************
  * kp_target: the x86-64 back end kp_jit() drives
  ****************************************************************/

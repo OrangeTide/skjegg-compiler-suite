@@ -107,6 +107,7 @@ global_elsz(struct ir_global *g)
     case IR_I16: return 2;
     case IR_F64: return 8;
     case IR_I64: return 8;
+    case IR_F80: return 16;     /* 80-bit extended in a 16-byte slot */
     default:     return 4;
     }
 }
@@ -134,7 +135,8 @@ emit_aliases_for(FILE *out, const char *sym)
 static void
 emit_global_head(FILE *out, struct ir_global *g)
 {
-    int alb = (g->base_type == IR_F64 || g->base_type == IR_I64) ? 8 : 4;
+    int alb = (g->base_type == IR_F64 || g->base_type == IR_I64) ? 8
+            : (g->base_type == IR_F80) ? 16 : 4;
     if (g->align > alb)
         alb = g->align;
     fprintf(out, ".align %d\n", alb);
@@ -169,6 +171,15 @@ emit_global_def(FILE *out, struct ir_global *g)
         emit_init_image(out, g);
     } else if (g->init_string) {
         emit_string_bytes(out, g->init_string, g->init_strlen);
+    } else if (g->base_type == IR_F80) {
+        /* 80-bit extended: the 10-byte x87 image (mantissa in ival[0], sign/exp
+           in ival[1]) then 6 bytes of padding to the 16-byte slot. */
+        uint64_t mant = (uint64_t)g->init_ivals[0];
+        unsigned se = (unsigned)(g->init_ivals[1] & 0xffff);
+        fprintf(out, "\t.long 0x%08x\n", (unsigned)(mant & 0xffffffff));
+        fprintf(out, "\t.long 0x%08x\n", (unsigned)(mant >> 32));
+        fprintf(out, "\t.word 0x%04x\n", se);
+        fprintf(out, "\t.zero 6\n");
     } else {
         int k;
         for (k = 0; k < g->init_count; k++) {

@@ -40,6 +40,24 @@ trap cleanup EXIT
 # Point a copy of vendor.sh at the local repo (ORIGIN is hardcoded in it).
 sed "s|^ORIGIN=.*|ORIGIN=\"$REPO/.git\"|" "$REPO/vendor.sh" > "$work/vendor.sh"
 
+# skjegg.mk is a standalone build template: its config section holds @TOKEN@
+# placeholders a consumer substitutes before building.  Fill them with this
+# host's defaults and emit a runnable build.mk.  One sed covers every arch's
+# tokens; those absent from a given selection are simply not matched.  SKJEGG is
+# "skjegg/" because each build runs from the directory holding that subtree.
+subst_mk() {
+    sed \
+        -e 's#@SKJEGG@#skjegg/#' \
+        -e 's#@BUILD@#build#' \
+        -e 's#@CC@#cc#' \
+        -e 's#@CFLAGS@#-std=c99 -O2 -Wall -Wextra -Wpedantic -Wno-unused-parameter#' \
+        -e 's#@M68K_CC@#m68k-linux-gnu-gcc#' -e 's#@M68K_AS@#m68k-linux-gnu-as#' -e 's#@M68K_LD@#m68k-linux-gnu-ld#' \
+        -e 's#@RV_AS@#riscv64-linux-gnu-as#' -e 's#@RV_LD@#riscv64-linux-gnu-ld#' -e 's#@RV_CC@#riscv64-linux-gnu-gcc#' \
+        -e 's#@MIPS_CC@#mipsel-none-elf-gcc#' -e 's#@MIPS_AS@#mipsel-none-elf-as#' -e 's#@MIPS_LD@#mipsel-none-elf-ld#' \
+        -e 's#@AR@#ar#' -e 's#@X64_ASM@#as#' -e 's#@X64_ASMFLAGS@#--64#' \
+        "$1" > "$2"
+}
+
 echo "== vendoring riscv cc toolchain,runtime,sandbox,emulator (ref $ref) =="
 sh "$work/vendor.sh" -d "$work/skjegg" -u "$work" -r "$ref" \
    --arch riscv --frontend cc addr2line \
@@ -47,15 +65,11 @@ sh "$work/vendor.sh" -d "$work/skjegg" -u "$work" -r "$ref" \
    --with toolchain,runtime,sandbox,emulator >/dev/null
 
 cd "$work"
-cat > Makefile <<'MK'
-include skjegg/skjegg.mk
-build:
-	mkdir -p build
-all: $(SKJ_ALL) build/lib/riscv/libc.a
-MK
+subst_mk skjegg/skjegg.mk build.mk
 
 echo "== building the vendored tree =="
-make all >build.log 2>&1 || { echo "FAIL: vendored build"; cat build.log; exit 1; }
+make -f build.mk skjegg build/lib/riscv/libc.a >build.log 2>&1 \
+    || { echo "FAIL: vendored build"; cat build.log; exit 1; }
 
 mkdir -p data
 printf '*' > data/hello.txt        # byte 0x2a = 42
@@ -190,8 +204,8 @@ echo "== vendoring riscv,x86-64 --with emulator (emulated + HV) =="
 sh "$work/vendor.sh" -d "$work/hv/skjegg" -u "$work/hv" -r "$ref" \
    --arch riscv,x86-64 --with emulator >/dev/null
 ( cd "$work/hv"
-  printf 'include skjegg/skjegg.mk\nbuild:\n\tmkdir -p build\nall: $(SKJ_ALL)\n' > Makefile
-  make all >hv-build.log 2>&1 ) \
+  subst_mk skjegg/skjegg.mk build.mk
+  make -f build.mk skjegg >hv-build.log 2>&1 ) \
   && echo "PASS: emulated+HV vendored tree builds (EMU_HV=1)" \
   || { echo "FAIL: emulated+HV vendored build"; cat "$work/hv/hv-build.log"; fail=1; }
 
@@ -206,8 +220,8 @@ echo "== vendoring x86-64,aarch64 cc backend + runtime (skjcc end to end) =="
 sh "$work/vendor.sh" -d "$work/cc64/skjegg" -u "$work/cc64" -r "$ref" \
    --arch x86-64,aarch64 --frontend cc --with toolchain,runtime >/dev/null
 ( cd "$work/cc64"
-  printf 'include skjegg/skjegg.mk\nbuild:\n\tmkdir -p build\nall: $(SKJ_ALL)\n' > Makefile
-  make all >cc64.log 2>&1 ) \
+  subst_mk skjegg/skjegg.mk build.mk
+  make -f build.mk skjegg >cc64.log 2>&1 ) \
   || { echo "FAIL: 64-bit cc vendored build"; cat "$work/cc64/cc64.log"; fail=1; }
 if [ -x "$work/cc64/build/skjcc" ]; then
     printf 'int main(void){int s=0;for(int i=1;i<=9;i++)s+=i;return s;}\n' \
@@ -237,8 +251,9 @@ echo "== vendoring kobold rv,cf toolchain,emulator (in-guest skj-kpc) =="
 sh "$work/vendor.sh" -d "$work/kpfree/skjegg" -u "$work/kpfree" -r "$ref" \
    --arch rv,cf --frontend kobold,cc --with toolchain,emulator >/dev/null
 ( cd "$work/kpfree"
-  printf 'include skjegg/skjegg.mk\nbuild:\n\tmkdir -p build\nkpc: $(BUILD)/skj-kpc-rv.elf $(BUILD)/skj-kpc-cf.elf $(BUILD)/skj-kpc-rv $(BUILD)/skj-kpc-cf $(BUILD)/skj-run\n' > Makefile
-  make kpc >kpfree.log 2>&1 ) \
+  subst_mk skjegg/skjegg.mk build.mk
+  make -f build.mk build/skj-kpc-rv.elf build/skj-kpc-cf.elf \
+       build/skj-kpc-rv build/skj-kpc-cf build/skj-run >kpfree.log 2>&1 ) \
   || { echo "FAIL: freestanding Kobold vendored build"; cat "$work/kpfree/kpfree.log"; fail=1; }
 if [ -x "$work/kpfree/build/skj-kpc-rv.elf" ] && [ -x "$work/kpfree/build/skj-kpc-cf.elf" ]; then
     for a in rv cf; do

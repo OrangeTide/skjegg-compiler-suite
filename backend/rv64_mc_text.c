@@ -515,8 +515,27 @@ global_elsz(struct ir_global *g)
     case IR_I16: return 2;
     case IR_I64: return 8;
     case IR_F64: return 8;
+    case IR_F80: return 16;         /* 80-bit extended in a 16-byte slot */
     default:     return 4;          /* incl. IR_F32 (4-byte bit pattern) */
     }
+}
+
+/* Emit a long double's 16-byte image: 10 canonical little-endian payload bytes
+   (mantissa in init_ivals[0], sign/exp in init_ivals[1]) then 6 zero bytes.
+   Bytes keep the image little-endian on every target, matching runtime/f80.c. */
+static void
+emit_f80_image(FILE *out, struct ir_global *g)
+{
+    unsigned long long mant = (unsigned long long)g->init_ivals[0];
+    unsigned se = (unsigned)(g->init_ivals[1] & 0xffff);
+    int bi;
+
+    for (bi = 0; bi < 8; bi++)
+        fprintf(out, "\t.byte 0x%02x\n", (unsigned)((mant >> (8 * bi)) & 0xff));
+    fprintf(out, "\t.byte 0x%02x\n", se & 0xff);
+    fprintf(out, "\t.byte 0x%02x\n", (se >> 8) & 0xff);
+    for (bi = 0; bi < 6; bi++)
+        fprintf(out, "\t.byte 0x00\n");
 }
 
 /* GNU alias("target") list for the program being emitted (set in target_emit). */
@@ -576,6 +595,8 @@ emit_global_def(FILE *out, struct ir_global *g)
         fprintf(out, "\t.byte 0\n");                    /* trailing NUL */
     } else if (g->inits) {
         emit_init_image(out, g);
+    } else if (g->base_type == IR_F80) {
+        emit_f80_image(out, g);
     } else if (g->init_string) {
         emit_string_bytes(out, g->init_string, g->init_strlen);
     } else {
