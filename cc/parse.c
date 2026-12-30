@@ -1093,7 +1093,8 @@ parse_primary(void)
         n->fval = t.fval;
         struct cc_type *ft = arena_alloc(parse_arena, sizeof *ft);
         memset(ft, 0, sizeof *ft);
-        ft->kind = t.is_half ? TY_FLOAT16 : t.is_float ? TY_FLOAT : TY_DOUBLE;
+        ft->kind = t.is_half ? TY_FLOAT16 : t.is_float ? TY_FLOAT
+                 : t.is_ldouble ? TY_LDOUBLE : TY_DOUBLE;
         n->type = ft;
         return n;
     }

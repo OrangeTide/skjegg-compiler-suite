@@ -28,10 +28,26 @@ formatter in the runtime.
 | `set of T` (`+` `-` `*` `><`, `=` `<>` `<=` `>=`, `in`; element universe 0..255) | supported |
 | enumerated types (incl. explicit ordinals `Tue = 10`) | supported |
 | `real` / `double` / `single` / floating point | supported |
+| `extended` (80-bit) | supported (native x87 on x86-64, software 80-bit elsewhere; 64-bit alias on ColdFire) |
 | pointer types (`^T`), `new`/`dispose`, `nil` | supported |
 | file types (`text`, `file of T`, untyped `file`) | supported |
 | subrange types (`1..100`) | supported as standalone declarations |
 | procedural types (`procedure(...)` / `function(...): T`, `@routine`, indirect call) | supported |
+
+The floating-point types are `single`/`shortreal` (32-bit), `real`/`double`/
+`float` (64-bit), and `extended` (80-bit). `extended` is a true 80-bit type: it
+compiles to native x87 on x86-64 and to a software 80-bit float library on the
+other targets, so it carries more precision than a `double` rather than
+aliasing to one. A real literal is read at double precision, so an `extended`
+constant written in source carries double precision; its arithmetic is still
+full 80-bit. An `extended` value works as a local, a global, a constant, and
+the operand of any arithmetic or comparison, and converts to and from the other
+float types and the integer types. An `extended` works as a value, `const` or
+`var` parameter, and as a function result, on every target. A value or `const`
+`extended` parameter is passed as a pointer to a 16-byte caller copy (too wide
+for a float register); a `var extended` is passed by reference. An `extended`
+result comes back in x87 `st0` on x86-64 and through a hidden result pointer on
+the software-float targets. On ColdFire `extended` is a 64-bit alias of `real`.
 
 Subrange syntax works in array bounds, set definitions, case ranges,
 and as a standalone type declaration (`type X = lo..hi`), registered as

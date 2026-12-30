@@ -251,11 +251,16 @@ The ColdFire `m68k-linux-gnu-as` and `-ld` are optional, since `skj-as` and
 ## Vendoring and versioning
 
 `vendor.sh` copies selected components into a consumer project. It generates
-`skjegg.mk`, an includable Makefile fragment, and `update-skjegg.sh`, a
-re-vendoring script with the component selection baked in. The preprocessor and
-assembler components split into a library and a standalone `main.c` so other
-tools can reuse them, and the C front end pulls in the preprocessor library
-automatically.
+`skjegg.mk`, a standalone Makefile, and `update-skjegg.sh`, a re-vendoring
+script with the component selection baked in. `skjegg.mk` is a template: the
+config section at the top holds `@TOKEN@` placeholders (`SKJEGG`, `BUILD`,
+`CC`, `CFLAGS`, and the cross tools for the selection) that you substitute for
+your environment with `sed` or `envsubst`, then build with `make -f skjegg.mk`
+(its default goal `skjegg` builds every tool). Each section is wrapped in a
+named `# BEGIN skjegg: <name>` / `# END skjegg: <name>` fence so it can be
+found or sliced with a regex. The preprocessor and assembler components split
+into a library and a standalone `main.c` so other tools can reuse them, and the
+C front end pulls in the preprocessor library automatically.
 
 `version.mk` holds `SKJ_VERSION` and is the source of truth for the release
 number. An in-tree build refines it from `git describe`; a vendored build uses

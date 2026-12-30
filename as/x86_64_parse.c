@@ -73,6 +73,8 @@ static const struct reg_ent regs[] = {
     { "xmm10", RC_XMM, 10, 16 }, { "xmm11", RC_XMM, 11, 16 },
     { "xmm12", RC_XMM, 12, 16 }, { "xmm13", RC_XMM, 13, 16 },
     { "xmm14", RC_XMM, 14, 16 }, { "xmm15", RC_XMM, 15, 16 },
+    /* x87 stack top; st(N) is parsed specially for the index */
+    { "st", RC_X87, 0, 10 },
     { NULL, RC_NONE, 0, 0 },
 };
 
@@ -177,6 +179,7 @@ size_word(const char *name)
     if (strcmp(name, "word") == 0)  return 2;
     if (strcmp(name, "dword") == 0) return 4;
     if (strcmp(name, "qword") == 0) return 8;
+    if (strcmp(name, "tbyte") == 0) return 10;  /* x87 80-bit extended */
     if (strcmp(name, "xmmword") == 0) return 16;
     return 0;
 }
@@ -499,6 +502,17 @@ parse_operand(struct x86_64_asm *a, struct x64_operand *op)
             op->reg = num;
             op->size = sz;
             lex_next(l);
+            /* an x87 stack register written st(N): take N as the index */
+            if (cls == RC_X87 && l->tok.type == T_LPAREN) {
+                lex_next(l);
+                if (l->tok.type != T_INT)
+                    die("line %d: expected st(N)", l->tok.line);
+                op->reg = (int)l->tok.ival;
+                lex_next(l);
+                if (l->tok.type != T_RPAREN)
+                    die("line %d: expected ) after st(N", l->tok.line);
+                lex_next(l);
+            }
             return;
         }
     }

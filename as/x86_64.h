@@ -47,7 +47,7 @@ enum x64_section_id {
 /* A register's class and width.  The class separates the integer file from the
    xmm file; the width (in bytes) selects the e-/r-/8-/16-bit view for the REX.W
    and 0x66 decisions. */
-enum x64_regclass { RC_NONE, RC_GPR, RC_XMM, RC_RIP };
+enum x64_regclass { RC_NONE, RC_GPR, RC_XMM, RC_RIP, RC_X87 };
 
 /* A parsed operand.  x86 allows at most one memory operand per instruction. */
 enum x64_op_kind { XO_NONE, XO_REG, XO_IMM, XO_MEM };

@@ -31,7 +31,7 @@ QEMU="${QEMU-qemu-m68k}"
 START="${START-$ROOT/build/start.o}"
 HALF="${HALF-$ROOT/build/half.o}"
 OUTDIR="${OUTDIR:-$ROOT/build}"
-TEST="${TEST:-$ROOT/tests/libc_phase_a.c $ROOT/tests/libc_phase_b.c $ROOT/tests/libc_phase_c.c $ROOT/tests/libc_phase_e.c $ROOT/tests/libc_phase_f.c $ROOT/tests/libc_phase_g.c $ROOT/tests/libc_phase_h.c $ROOT/tests/libc_coroutine.c $ROOT/tests/libc_threads_stress.c $ROOT/tests/libc_statx.c $ROOT/tests/libc_pathops.c $ROOT/tests/libc_readdir.c}"
+TEST="${TEST:-$ROOT/tests/libc_phase_a.c $ROOT/tests/libc_phase_b.c $ROOT/tests/libc_phase_c.c $ROOT/tests/libc_phase_e.c $ROOT/tests/libc_phase_f.c $ROOT/tests/libc_phase_g.c $ROOT/tests/libc_phase_h.c $ROOT/tests/libc_coroutine.c $ROOT/tests/libc_threads_stress.c $ROOT/tests/libc_statx.c $ROOT/tests/libc_pathops.c $ROOT/tests/libc_readdir.c $ROOT/tests/libc_ldouble.c}"
 # runtime/rng.c holds the shared generators rand/srand draw from; it is pure
 # (no syscalls) and links on every target.  libc/arc4random.c is the CSPRNG
 # surface and needs the getrandom seam wrapper, which only the RV32 and ColdFire
@@ -53,6 +53,17 @@ if [ -n "${FS_INTERPOSE:-}" ]; then
 fi
 LIBC="${LIBC:-$LIBC_DEFAULT}"
 CFLAGS="${CFLAGS--DSKJ_LIBC_FLOAT}"
+# A soft-float-f80 target (long double works but not via native x87) needs the
+# 80-bit software library linked in, since printf's %Lf path calls it.  Detect
+# it from the compiler's own macros and add runtime/f80.c (portable C99 that
+# compiles with skj-cc, so no prebuilt object is needed).  A native-x87 target
+# (x86-64) and a target with no long double (m68k) add nothing.
+mkdir -p "$OUTDIR"
+printf '#if defined(__skj_f80__) && !defined(__skj_f80_native__)\nSKJ_F80_SOFT\n#endif\n' \
+    > "$OUTDIR/.f80probe.c"
+if "$CCBIN" -E "$OUTDIR/.f80probe.c" 2>/dev/null | grep -q SKJ_F80_SOFT; then
+    LIBC="$LIBC $ROOT/runtime/f80.c"
+fi
 if [ -n "${FS_INTERPOSE:-}" ]; then
     CFLAGS="$CFLAGS -DSKJ_FS_INTERPOSE -DFS_WITH_AMBIENT -DFS_WITH_HOSTCAP -DFS_WITH_STREAMS -DFS_WITH_RAM -I$ROOT/fs"
     [ -n "${FS_DEV:-}" ] && CFLAGS="$CFLAGS -DFS_WITH_DEV"

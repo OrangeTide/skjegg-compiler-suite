@@ -54,6 +54,12 @@ struct frame {
     int *slot_off;      /* slot k's low byte sits at rbp - (SAVED + slot_off[k]) */
     int spill_base;     /* start of the integer spill area */
     int fspill_base;    /* start of the float spill area */
+    int ldspill_base;   /* start of the 80-bit extended (long double) spill area:
+                           one 16-byte slot per f80 temp, read by x87 fld/fstp */
+    int scratch;        /* rbp displacement of a 16-byte bounce slot the x87
+                           conversions use to stage an int or an SSE value in
+                           memory (fild/fisttp, fld/fstp of a double/single);
+                           0 unless the function uses long double */
     int va_disp;        /* rbp displacement of the 176-byte SysV register save
                            area (variadic only; 0 otherwise) */
     int size;           /* bytes to subtract from rsp */
@@ -96,6 +102,78 @@ static int
 fspill_disp(struct frame *fr, struct ir_func *fn, int t)
 {
     return -(SAVED + fr->fspill_base + fn->temp_spill[t] + 8);
+}
+
+/* The rbp displacement of f80 temp t's 16-byte extended slot (its low byte). */
+static int
+ld_disp(struct frame *fr, struct ir_func *fn, int t)
+{
+    return -(SAVED + fr->ldspill_base + fn->temp_spill[t] + 16);
+}
+
+/* x87 is a register stack, so an f80 result whose only reader is the very next
+   instruction can stay on st(0) instead of being stored with fstp and reloaded
+   with fld.  These two helpers classify the endpoints of such a pair.
+
+   A producer is an f80 op whose final action is fstp of its result temp; return
+   that temp, else -1.  (FLD loads through a pointer and ITOF from an int, but
+   both still end by storing an f80 result.) */
+static int
+f80_producer_dst(struct ir_insn *in)
+{
+    switch (in->op) {
+    case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+    case IR_FNEG: case IR_FABS:
+    case IR_FLD:  case IR_FLDL: case IR_ITOF:
+        return in->imm == FWIDTH_F80 ? in->dst : -1;
+    case IR_F64TOF80: case IR_F32TOF80:
+        return in->dst;                 /* always produce an f80 */
+    default:
+        return -1;
+    }
+}
+
+/* The f80 temp a consumer loads onto the stack first, so a value already on
+   st(0) can stand in for that load, or -1.  Arithmetic, FSTL, FTOI and the
+   f80->f narrowing load operand a first; a compare loads operand b first. */
+static int
+f80_consumer_first(struct ir_insn *in)
+{
+    switch (in->op) {
+    case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+    case IR_FNEG: case IR_FABS: case IR_FSTL: case IR_FTOI:
+        return in->imm == FWIDTH_F80 ? in->a : -1;
+    case IR_F80TOF64: case IR_F80TOF32:
+        return in->a;                   /* always consume an f80 */
+    case IR_FCMPEQ: case IR_FCMPLT: case IR_FCMPLE:
+        return in->imm == FWIDTH_F80 ? in->b : -1;
+    default:
+        return -1;
+    }
+}
+
+/* Store a producer's f80 result: keep it on st(0) when fuse is set (its single
+   reader is the next op), otherwise fstp it to its 16-byte home slot. */
+static void
+fp_result(struct mc *m, struct frame *fr, struct ir_func *fn, int dst,
+          int fuse, int *on_st0)
+{
+    if (fuse)
+        *on_st0 = dst;
+    else
+        mc_fstp_t(m, MC_RBP, ld_disp(fr, fn, dst));
+}
+
+/* Load a consumer's first f80 operand: skip the load when temp t is already on
+   st(0) (left there by a fused producer), otherwise fld it from its home slot. */
+static void
+fp_operand(struct mc *m, struct frame *fr, struct ir_func *fn, int t,
+           int *on_st0)
+{
+    if (*on_st0 == t)
+        *on_st0 = -1;
+    else
+        mc_fld_t(m, MC_RBP, ld_disp(fr, fn, t));
 }
 
 /****************************************************************
@@ -856,6 +934,16 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
     fr.spill_base = off;
     fr.fspill_base = off + fn->nspills * 8;
     off += fn->nspills * 8 + fn->nfspills * 8;
+    /* 80-bit extended (long double) temps: one 16-byte slot each, plus a
+       16-byte bounce slot the x87 conversions stage through.  Reserved only
+       when the function uses long double, so every other frame is unchanged. */
+    fr.ldspill_base = off;
+    off += fn->nldspills * 16;
+    fr.scratch = 0;
+    if (fn->nldspills > 0) {
+        off += 16;
+        fr.scratch = -(SAVED + off);
+    }
     /* A variadic function reserves a 176-byte SysV register save area (6 gp
        registers of 8 bytes, then 8 xmm registers of 16 bytes) that the
        prologue fills and __va_arg walks. */
@@ -870,11 +958,34 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
        against the right register file */
     is_float = calloc((size_t)(fn->ntemps > 0 ? fn->ntemps : 1), 1);
     f32fmt = calloc((size_t)(fn->ntemps > 0 ? fn->ntemps : 1), 1);
+    char *is_i64 = calloc((size_t)(fn->ntemps > 0 ? fn->ntemps : 1), 1);
+    unsigned char *f80fmt = calloc((size_t)(fn->ntemps > 0 ? fn->ntemps : 1), 1);
     for (struct ir_insn *in = fn->head; in; in = in->next)
-        if (in->dst >= 0 && in->dst < fn->ntemps)
+        if (in->dst >= 0 && in->dst < fn->ntemps) {
             is_float[in->dst] = (char)ir_op_is_float_def(in->op);
+            if (ir_op_is_i64_def(in->op))
+                is_i64[in->dst] = 1;
+        }
     ir_classify_f32(fn, f32fmt);
+    /* f80 (long double) temps are memory-resident, not xmm: exclude them from
+       the float class so the generic float helpers never touch them (the
+       dedicated x87 path reads their 16-byte slots directly). */
+    ir_classify_f80(fn, f80fmt);
+    for (int t = 0; t < fn->ntemps; t++)
+        if (f80fmt[t])
+            is_float[t] = 0;
     g_f32 = f32fmt;
+
+    /* Use count per temp (same operand scan the liveness pass uses: a / b are
+       temps when in range), for the single-use test of the x87 stack fusion.
+       fp_on_st0 tracks a fused result left on st(0) by the previous op, to be
+       consumed by this one; -1 when the stack top holds nothing fusable. */
+    int *fp_uses = calloc((size_t)(fn->ntemps > 0 ? fn->ntemps : 1), sizeof(int));
+    for (struct ir_insn *in = fn->head; in; in = in->next) {
+        if (in->a >= 0 && in->a < fn->ntemps) fp_uses[in->a]++;
+        if (in->b >= 0 && in->b < fn->ntemps) fp_uses[in->b]++;
+    }
+    int fp_on_st0 = -1;
 
     lbl = malloc((size_t)(fn->nlabels > 0 ? fn->nlabels : 1) * sizeof(int));
     for (int k = 0; k < fn->nlabels; k++)
@@ -901,6 +1012,151 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             wd(m, fn, &fr, in->dst, sd);
             continue;
         }
+
+        /* 80-bit extended (long double) value operations.  f80 temps live in
+           16-byte stack slots; each op loads its operands onto the x87 stack,
+           computes, and stores the result back (the memory-resident model).
+           The width tag FWIDTH_F80 marks the ops that share an opcode with the
+           SSE f32/f64 forms; the four f80 conversion opcodes are unconditional.
+           FARG/FRETV/FCALL(f80) are handled in their own cases below. */
+        {
+            int f80 = (in->op == IR_F64TOF80 || in->op == IR_F80TOF64 ||
+                       in->op == IR_F32TOF80 || in->op == IR_F80TOF32) ||
+                      (in->imm == FWIDTH_F80 &&
+                       (in->op == IR_FADD || in->op == IR_FSUB ||
+                        in->op == IR_FMUL || in->op == IR_FDIV ||
+                        in->op == IR_FNEG || in->op == IR_FABS ||
+                        in->op == IR_FCMPEQ || in->op == IR_FCMPLT ||
+                        in->op == IR_FCMPLE || in->op == IR_FLD ||
+                        in->op == IR_FSD || in->op == IR_FLDL ||
+                        in->op == IR_FSTL || in->op == IR_ITOF ||
+                        in->op == IR_FTOI));
+            if (f80) {
+                /* Stack fusion: leave this op's result on st(0) when its sole
+                   reader is the next op (which skips its matching leading load).
+                   Decided here from in->next; applied at the store site below. */
+                int fuse_prod = 0;
+                {
+                    int pd = f80_producer_dst(in);
+                    if (pd >= 0 && pd < fn->ntemps && f80fmt[pd] &&
+                        fp_uses[pd] == 1 && in->next &&
+                        f80_consumer_first(in->next) == pd)
+                        fuse_prod = 1;
+                }
+                switch (in->op) {
+                case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    mc_fld_t(m, MC_RBP, ld_disp(&fr, fn, in->b));
+                    if (in->op == IR_FADD) mc_faddp(m);
+                    else if (in->op == IR_FSUB) mc_fsubp(m);
+                    else if (in->op == IR_FMUL) mc_fmulp(m);
+                    else mc_fdivp(m);
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                case IR_FNEG:
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    mc_fchs(m);
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                case IR_FABS:
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    mc_fabs(m);
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                case IR_FCMPEQ: case IR_FCMPLT: case IR_FCMPLE: {
+                    int fcc = in->op == IR_FCMPEQ ? MC_E
+                            : in->op == IR_FCMPLT ? MC_B : MC_BE;
+                    int sd;
+                    fp_operand(m, &fr, fn, in->b, &fp_on_st0);     /* st0=b */
+                    mc_fld_t(m, MC_RBP, ld_disp(&fr, fn, in->a));  /* st0=a st1=b */
+                    mc_fucomip1(m);         /* cmp a,b; pop -> st0=b */
+                    mc_fpop(m);             /* discard b */
+                    sd = rd(fn, in->dst, SC0);
+                    mc_setcc_r(m, fcc, sd);
+                    mc_movzx_rb(m, sd, sd);
+                    wd(m, fn, &fr, in->dst, sd);
+                    break;
+                }
+                case IR_FLD: {          /* load f80 from address in temp a */
+                    int sa = rs(m, fn, &fr, in->a, SC0);
+                    mc_fld_t(m, sa, 0);
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                }
+                case IR_FSD: {          /* store f80 value b to address in temp a */
+                    int sa = rs(m, fn, &fr, in->a, SC0);
+                    mc_fld_t(m, MC_RBP, ld_disp(&fr, fn, in->b));
+                    mc_fstp_t(m, sa, 0);
+                    break;
+                }
+                case IR_FLDL:
+                    mc_fld_t(m, MC_RBP, slot_disp(&fr, in->slot));
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                case IR_FSTL:
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    mc_fstp_t(m, MC_RBP, slot_disp(&fr, in->slot));
+                    break;
+                case IR_ITOF: {         /* int -> f80 (signed) */
+                    int sa = rs(m, fn, &fr, in->a, SC0);
+                    if (in->a >= 0 && in->a < fn->ntemps && is_i64[in->a]) {
+                        mc_store64(m, MC_RBP, fr.scratch, sa);
+                        mc_fild64(m, MC_RBP, fr.scratch);
+                    } else {
+                        mc_store32(m, MC_RBP, fr.scratch, sa);
+                        mc_fild32(m, MC_RBP, fr.scratch);
+                    }
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                }
+                case IR_FTOI: {         /* f80 -> int, truncating toward zero */
+                    int sd = rd(fn, in->dst, SC0);
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    if (in->dst >= 0 && in->dst < fn->ntemps && is_i64[in->dst]) {
+                        mc_fisttp64(m, MC_RBP, fr.scratch);
+                        mc_load64(m, sd, MC_RBP, fr.scratch);
+                    } else {
+                        mc_fisttp32(m, MC_RBP, fr.scratch);
+                        mc_load32(m, sd, MC_RBP, fr.scratch);
+                    }
+                    wd(m, fn, &fr, in->dst, sd);
+                    break;
+                }
+                case IR_F64TOF80: {
+                    int sa = frs(m, fn, &fr, in->a, FSC0);
+                    mc_movsd_store(m, MC_RBP, fr.scratch, sa);
+                    mc_fld64(m, MC_RBP, fr.scratch);
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                }
+                case IR_F32TOF80: {
+                    int sa = frs(m, fn, &fr, in->a, FSC0);
+                    mc_movss_store(m, MC_RBP, fr.scratch, sa);
+                    mc_fld32(m, MC_RBP, fr.scratch);
+                    fp_result(m, &fr, fn, in->dst, fuse_prod, &fp_on_st0);
+                    break;
+                }
+                case IR_F80TOF64: {
+                    int sd = frd(fn, in->dst, FSC0);
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    mc_fstp64(m, MC_RBP, fr.scratch);
+                    mc_movsd_load(m, sd, MC_RBP, fr.scratch);
+                    fwd(m, fn, &fr, in->dst, sd);
+                    break;
+                }
+                case IR_F80TOF32: {
+                    int sd = frd(fn, in->dst, FSC0);
+                    fp_operand(m, &fr, fn, in->a, &fp_on_st0);
+                    mc_fstp32(m, MC_RBP, fr.scratch);
+                    mc_movss_load(m, sd, MC_RBP, fr.scratch);
+                    fwd(m, fn, &fr, in->dst, sd);
+                    break;
+                }
+                }
+                continue;
+            }
+        }
+
         switch (in->op) {
         case IR_LOC:
             /* A debug marker: no code, just note the line at this offset. */
@@ -1307,6 +1563,15 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             break;
         }
         case IR_ARG: case IR_FARG: case IR_ARG64: case IR_ARG_MEM:
+            if (in->op == IR_FARG && in->imm == FWIDTH_F80) {
+                /* passing a long double by value (SysV: a 16-byte memory
+                   argument on the stack) is not wired through the argument
+                   marshaller yet; see doc/plans/f80-long-double.md */
+                snprintf(err, errlen,
+                         "long double argument passing not yet supported");
+                rc = -1;
+                break;
+            }
             if (npending < 32) {
                 pend_temp[npending] = in->a;
                 pend_isf[npending] = (char)(in->op == IR_FARG);
@@ -1324,7 +1589,10 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             if (space)
                 mc_add_ri32(m, MC_RSP, space);   /* pop the stack arguments */
             if (in->dst >= 0) {
-                if (in->op == IR_FCALL) {
+                if (in->op == IR_FCALL && in->imm == FWIDTH_F80) {
+                    /* an extended result returns in st0; store it to the dst slot */
+                    mc_fstp_t(m, MC_RBP, ld_disp(&fr, fn, in->dst));
+                } else if (in->op == IR_FCALL) {
                     /* a single result comes back as f32 in xmm0; widen it when the
                        destination temp holds f64 format (the Kobold front end),
                        and leave it f32 when the temp stays single (the C one) */
@@ -1347,7 +1615,9 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             if (space)
                 mc_add_ri32(m, MC_RSP, space);   /* pop the stack arguments */
             if (in->dst >= 0) {
-                if (in->op == IR_FCALLI) {
+                if (in->op == IR_FCALLI && in->imm == FWIDTH_F80) {
+                    mc_fstp_t(m, MC_RBP, ld_disp(&fr, fn, in->dst));
+                } else if (in->op == IR_FCALLI) {
                     if (in->imm == FWIDTH_F32 && !src_is_f32(in->dst))
                         mc_cvtss2sd_rr(m, MC_XMM0, MC_XMM0);
                     wbf(m, fn, &fr, in->dst, MC_XMM0);
@@ -1612,6 +1882,14 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
             mc_asm(m, in->sym);
             break;
         case IR_FRETV:
+            /* an 80-bit extended result is returned on the x87 stack in st0
+               (SysV X87 class); the epilogue touches no x87 register, so load
+               it last and leave it there */
+            if (in->imm == FWIDTH_F80) {
+                mc_fld_t(m, MC_RBP, ld_disp(&fr, fn, in->a));
+                epilogue(m, fn, &fr);
+                break;
+            }
             /* a single result is narrowed to f32 in xmm0 before the return when its
                temp holds f64 format (Kobold); a temp already in f32 format (C) is
                returned as-is */
@@ -1735,6 +2013,9 @@ x86_select_func(struct mc *m, struct ir_func *fn, int tp,
     free(fr.slot_off);
     free(lbl);
     free(is_float);
+    free(is_i64);
+    free(f80fmt);
+    free(fp_uses);
     g_f32 = NULL;
     free(f32fmt);
     return rc;

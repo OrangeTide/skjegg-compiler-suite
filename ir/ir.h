@@ -22,6 +22,13 @@ enum ir_basetype {
     IR_F64 = 4,
     IR_I64 = 5,
     IR_F32 = 6,
+    /* 80-bit x87 extended precision (C `long double`, Pascal `extended`).  The
+       value is the x86 80-bit format (sign + 15-bit exponent + 64-bit mantissa
+       with explicit integer bit = 10 bytes of payload); the storage/ABI slot is
+       wider and target-defined (16 bytes on x86-64, 12 on the 32-bit targets).
+       Used for slots and globals; a float temp of this precision is tagged on
+       its ops with FWIDTH_F80, never through the SSE f32/f64 register class. */
+    IR_F80 = 7,
 };
 
 /*
@@ -31,8 +38,18 @@ enum ir_basetype {
  * else (the default 0, or 8) means double.  F32 and F64 temps share the fp
  * register class, so only instruction selection differs; the two cross-width
  * conversions are IR_F32TOF64 / IR_F64TOF32.
+ *
+ * FWIDTH_F80 is a third precision: 80-bit x87 extended (see IR_F80).  It does
+ * NOT share the SSE f32/f64 register class, so a backend must test for it
+ * before the f32-vs-f64 instruction-selection fork (where "anything not
+ * FWIDTH_F32 means double" would otherwise mis-select a double op).  On x86-64
+ * these ops lower to native x87; on every other target the shared
+ * ir_soften_f80 pass rewrites them into software-helper calls before they
+ * reach a backend.  The f80 cross-width conversions are IR_F64TOF80 /
+ * IR_F80TOF64 and IR_F32TOF80 / IR_F80TOF32.
  */
 #define FWIDTH_F32 4
+#define FWIDTH_F80 10
 
 /****************************************************************
  * IR opcodes
@@ -258,6 +275,16 @@ enum ir_op {
        (IR_SEXT64 / IR_ZEXT64 / IR_TRUNC64) carry their wide side's real width in
        wide_bits instead.  Appended last so existing opcode numbers stay put. */
     IR_SEXTW64, IR_ZEXTW64, IR_TRUNCW64,
+
+    /* 80-bit extended (IR_F80) cross-width conversions, the f80 analogs of
+       IR_F32TOF64 / IR_F64TOF32.  F64TOF80 / F32TOF80 widen a double / single
+       to extended (an f80 def); F80TOF64 / F80TOF32 narrow an extended to a
+       double / single (an f64 / f32 def).  The int<->f80 conversions reuse
+       IR_ITOF / IR_FTOI with imm = FWIDTH_F80.  On x86-64 these lower to x87
+       (fld/fstp of the narrower size, fild/fistp); on every other target the
+       ir_soften_f80 pass turns them into helper calls.  Appended last so the
+       existing opcode numbers are undisturbed. */
+    IR_F64TOF80, IR_F80TOF64, IR_F32TOF80, IR_F80TOF32,
 };
 
 /****************************************************************
@@ -407,6 +434,13 @@ struct ir_func {
     int ni64_64spills;  /* TMS9995 only: spill cells for 64-bit long long temps
                            (eight bytes each), kept apart from the 32-bit wide
                            (long) pair spills in ni64spills.  Zero elsewhere. */
+    int nldspills;      /* 80-bit extended (IR_F80) spill cells, the f80 analog
+                           of nfspills.  f80 temps are always memory-resident
+                           (never register-allocated), so each gets a slot here
+                           (16 bytes on x86-64, 12 on the 32-bit targets).  Only
+                           the x86-64 backend's native x87 path uses it; the soft
+                           targets rewrite f80 away before regalloc, so it is
+                           zero there. */
     int *temp_reg;
     int *temp_spill;
     struct ir_insn *head;
@@ -498,6 +532,22 @@ int ir_op_is_i64_wide(int op);
    f32 (single) format, 0 for f64.  See the definition for how the two front ends'
    float models are told apart. */
 void ir_classify_f32(struct ir_func *fn, unsigned char *out);
+
+/* Write 1 into out[t] for every temp that holds an 80-bit extended (IR_F80)
+   value, 0 otherwise.  A temp is f80 when a float op touching it carries
+   FWIDTH_F80, or it is the extended side of an f80 conversion.  `out` must have
+   room for fn->ntemps entries and is fully written.  A backend that supports
+   f80 natively (x86-64 x87) consults this before ir_classify_f32 so an f80 temp
+   is never mistaken for an f32/f64 SSE value. */
+void ir_classify_f80(struct ir_func *fn, unsigned char *out);
+
+/* Rewrite every 80-bit extended (IR_F80) operation in fn into software helper
+   calls into runtime/f80.c, run between lowering and register allocation on a
+   target without hardware x87 (every target but x86-64).  Each f80 temp becomes
+   a 16-byte local slot and each operation an ordinary pointer-argument call, so
+   no backend needs f80 code and no register allocator sees an f80 temp.  A no-op
+   when fn uses no long double.  See ir/soften_f80.c. */
+void ir_soften_f80(struct ir_func *fn);
 
 /****************************************************************
  * Register allocation

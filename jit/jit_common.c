@@ -38,6 +38,9 @@ base_size(int bt)
     case IR_I16: return 2;
     case IR_I32: case IR_F32: return 4;
     case IR_I64: case IR_F64: return 8;
+    case IR_F80: return 16;     /* 80-bit extended in a 16-byte slot; the two
+                                   init words (mantissa, sign/exp) sit
+                                   contiguously, so a 16-byte copy is the image */
     default: return 4;
     }
 }

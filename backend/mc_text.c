@@ -386,6 +386,37 @@ void mc_movd_from_xmm(struct mc *m, int d, int s)
 void mc_movd_to_xmm(struct mc *m, int d, int s)
 { fprintf(m->out, "\tmovd %s, %s\n", xmmn[d], reg32[s]); }
 
+/* ---- x87 (80-bit extended / long double).  GNU intel-syntax, which skj-as-x86-64
+   also assembles: the size specifier (tbyte/qword/dword) picks the x87 opcode. */
+void mc_fld_t(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfld tbyte ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fstp_t(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfstp tbyte ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fld64(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfld qword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fstp64(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfstp qword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fld32(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfld dword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fstp32(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfstp dword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fild32(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfild dword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fild64(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfild qword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fisttp32(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfisttp dword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fisttp64(struct mc *m, int b, int32_t o)
+{ char t[32]; fprintf(m->out, "\tfisttp qword ptr %s\n", memop(t, sizeof t, b, o)); }
+void mc_fchs(struct mc *m)    { fputs("\tfchs\n", m->out); }
+void mc_fabs(struct mc *m)    { fputs("\tfabs\n", m->out); }
+void mc_faddp(struct mc *m)   { fputs("\tfaddp st(1), st\n", m->out); }
+void mc_fsubp(struct mc *m)   { fputs("\tfsubp st(1), st\n", m->out); }
+void mc_fmulp(struct mc *m)   { fputs("\tfmulp st(1), st\n", m->out); }
+void mc_fdivp(struct mc *m)   { fputs("\tfdivp st(1), st\n", m->out); }
+void mc_fucomip1(struct mc *m){ fputs("\tfucomip st, st(1)\n", m->out); }
+void mc_fpop(struct mc *m)    { fputs("\tfstp st(0)\n", m->out); }
+
 /* Inline assembly: the string is emitted verbatim.  It is now GNU intel-syntax
    (the host assembler, and later skj-as-x86-64, assembles it). */
 void mc_asm(struct mc *m, const char *text)

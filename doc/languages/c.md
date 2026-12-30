@@ -55,7 +55,7 @@ alignment equals its width.
 | `_Float16` | 2 | supported (native on AArch64, softfloat helpers elsewhere) |
 | `float` | 4 | supported |
 | `double` | 8 | supported |
-| `long double` | n/a | **deferred by design**: no 80-bit or 128-bit float in any backend, rejected at any use |
+| `long double` | 16 (10 used) | supported as 80-bit extended (native x87 on x86-64, software 80-bit elsewhere); 64-bit alias on m68k. Passing and returning one by value works on every f80 target (value args as a pointer to a caller copy; results in `st0` where native, else through a hidden pointer). `printf` formats it with `%Lf`/`%Le`/`%Lg` |
 | pointer `T *` | 4 or 8 | supported (see the by-architecture table above) |
 | `T[]`, `T[N]`, multidimensional | | supported |
 | `struct`, `union`, `enum` | | supported |
@@ -294,7 +294,6 @@ rules see `cpp/`.
 
 Intentionally deferred, by a design decision:
 
-- `long double` (no wide float type in any backend).
 - `_Complex` and `_Imaginary` (no complex arithmetic in the IR).
 - `_Atomic` and `_Thread_local` (the runtime is cooperative, a single OS thread
   with no preemption, so there is nothing for atomics or thread-local storage

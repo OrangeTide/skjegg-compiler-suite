@@ -621,5 +621,46 @@ x86_64_encode(struct x86_64_asm *a, const char *mnem,
         return;
     }
 
+    /* x87 (80-bit extended / long double).  The register-stack ops the backend
+       emits are fixed forms (st(1),st for the p-ops, st,st(1) for fucomip), so
+       their operands are not re-decoded; the memory forms pick the opcode and
+       /digit from the mnemonic and the operand size (tbyte/qword/dword). */
+    if (!strcmp(mnem, "fchs"))    { e8(s, 0xD9); e8(s, 0xE0); return; }
+    if (!strcmp(mnem, "fabs"))    { e8(s, 0xD9); e8(s, 0xE1); return; }
+    if (!strcmp(mnem, "faddp"))   { e8(s, 0xDE); e8(s, 0xC1); return; }
+    if (!strcmp(mnem, "fsubp"))   { e8(s, 0xDE); e8(s, 0xE9); return; }
+    if (!strcmp(mnem, "fmulp"))   { e8(s, 0xDE); e8(s, 0xC9); return; }
+    if (!strcmp(mnem, "fdivp"))   { e8(s, 0xDE); e8(s, 0xF9); return; }
+    if (!strcmp(mnem, "fucomip")) { e8(s, 0xDF); e8(s, 0xE9); return; }
+    if (!strcmp(mnem, "fld") || !strcmp(mnem, "fstp") ||
+        !strcmp(mnem, "fild") || !strcmp(mnem, "fisttp")) {
+        struct x64_operand *o = &ops[0];
+        int op, ext, sz;
+        if (nops >= 1 && o->kind == XO_REG && o->rclass == RC_X87) {
+            /* fstp st(n): pop the stack top (the compare's discard) */
+            e8(s, 0xDD);
+            e8(s, (uint8_t)(0xD8 + (o->reg & 7)));
+            return;
+        }
+        sz = o->mem_size;
+        if (!strcmp(mnem, "fld")) {
+            op = sz == 10 ? 0xDB : sz == 8 ? 0xDD : 0xD9;
+            ext = sz == 10 ? 5 : 0;
+        } else if (!strcmp(mnem, "fstp")) {
+            op = sz == 10 ? 0xDB : sz == 8 ? 0xDD : 0xD9;
+            ext = sz == 10 ? 7 : 3;
+        } else if (!strcmp(mnem, "fild")) {
+            op = sz == 8 ? 0xDF : 0xDB;
+            ext = sz == 8 ? 5 : 0;
+        } else {                                /* fisttp */
+            op = sz == 8 ? 0xDD : 0xDB;
+            ext = 1;
+        }
+        rex_mem(s, 0, 0, o, 0);
+        e8(s, (uint8_t)op);
+        emit_modrm_mem(a, s, ext, o, emit);
+        return;
+    }
+
     die("x86-64: unknown mnemonic '%s'", mnem);
 }

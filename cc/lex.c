@@ -443,6 +443,7 @@ lex_token(void)
                 t.is_float = 1;
                 p++;
             } else if (*p == 'l' || *p == 'L') {
+                t.is_ldouble = 1;       /* long double literal: 2.5L */
                 p++;
             }
         } else {

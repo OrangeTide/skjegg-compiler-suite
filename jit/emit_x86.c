@@ -607,3 +607,39 @@ x_movd_to_xmm(struct code *c, int xmm_dst, int gpr_src)
     emit8(c, 0x6E);
     modrm_rr(c, xmm_dst, gpr_src);
 }
+
+/****************************************************************
+ * x87 (80-bit extended / long double)
+ ****************************************************************/
+
+/* A memory-operand x87 instruction: an optional REX.B for an extended base,
+   the single x87 opcode byte, then a ModRM carrying the opcode's /digit
+   extension in the reg field.  x87 takes no operand-size REX.W; the size is
+   fixed by the opcode (and the /digit), matching the text sink's tbyte/qword/
+   dword specifier. */
+static void
+x87_mem(struct code *c, uint8_t op, int ext, int base, int32_t disp)
+{
+    rex(c, 0, 0, 0, base, 0);
+    emit8(c, op);
+    modrm_mem(c, ext, base, disp);
+}
+
+void x_fld_t(struct code *c, int b, int32_t o)    { x87_mem(c, 0xDB, 5, b, o); }
+void x_fstp_t(struct code *c, int b, int32_t o)   { x87_mem(c, 0xDB, 7, b, o); }
+void x_fld64(struct code *c, int b, int32_t o)    { x87_mem(c, 0xDD, 0, b, o); }
+void x_fstp64(struct code *c, int b, int32_t o)   { x87_mem(c, 0xDD, 3, b, o); }
+void x_fld32(struct code *c, int b, int32_t o)    { x87_mem(c, 0xD9, 0, b, o); }
+void x_fstp32(struct code *c, int b, int32_t o)   { x87_mem(c, 0xD9, 3, b, o); }
+void x_fild32(struct code *c, int b, int32_t o)   { x87_mem(c, 0xDB, 0, b, o); }
+void x_fild64(struct code *c, int b, int32_t o)   { x87_mem(c, 0xDF, 5, b, o); }
+void x_fisttp32(struct code *c, int b, int32_t o) { x87_mem(c, 0xDB, 1, b, o); }
+void x_fisttp64(struct code *c, int b, int32_t o) { x87_mem(c, 0xDD, 1, b, o); }
+void x_fchs(struct code *c)     { emit8(c, 0xD9); emit8(c, 0xE0); }
+void x_fabs(struct code *c)     { emit8(c, 0xD9); emit8(c, 0xE1); }
+void x_faddp(struct code *c)    { emit8(c, 0xDE); emit8(c, 0xC1); }
+void x_fsubp(struct code *c)    { emit8(c, 0xDE); emit8(c, 0xE9); }
+void x_fmulp(struct code *c)    { emit8(c, 0xDE); emit8(c, 0xC9); }
+void x_fdivp(struct code *c)    { emit8(c, 0xDE); emit8(c, 0xF9); }
+void x_fucomip1(struct code *c) { emit8(c, 0xDF); emit8(c, 0xE9); }
+void x_fpop(struct code *c)     { emit8(c, 0xDD); emit8(c, 0xD8); }

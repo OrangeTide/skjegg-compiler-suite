@@ -97,6 +97,14 @@ main(int argc, char **argv)
 #else
     cpp_define(pp, "__skj_ilp32__", "1");
 #endif
+#if CC_HAS_F80
+    /* 80-bit extended long double is a working value type on this target, so a
+       libc header (notably printf's %Lf) can enable its long double path. */
+    cpp_define(pp, "__skj_f80__", "1");
+#if CC_F80_NATIVE
+    cpp_define(pp, "__skj_f80_native__", "1");
+#endif
+#endif
 
     inpath = NULL;
     outpath = NULL;
@@ -261,9 +269,16 @@ main(int argc, char **argv)
         cc_src_file = inpath;
     prog = cc_lower_program(&a, ast);
 
-    /* register allocation */
-    for (fn = prog->funcs; fn; fn = fn->next)
+    /* register allocation.  On a target without hardware x87, first rewrite the
+       80-bit extended (long double) operations into software helper calls, so
+       the backend and its allocator never see an f80 temp (x86-64 keeps them
+       and emits native x87). */
+    for (fn = prog->funcs; fn; fn = fn->next) {
+#if CC_HAS_F80 && !CC_F80_NATIVE
+        ir_soften_f80(fn);
+#endif
         regalloc(fn);
+    }
 
     /* emit assembly */
     if (outpath) {

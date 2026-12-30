@@ -157,6 +157,13 @@ main(int argc, char **argv)
     if (pascal_debug)
         pascal_src_file = inpath;
     prog = lower_program(&a, ast);
+#if defined(PC_HAS_F80) && PC_HAS_F80 && !(defined(PC_F80_NATIVE) && PC_F80_NATIVE)
+    /* On a target without hardware x87, rewrite every 80-bit extended operation
+       into software helper calls (runtime/f80.c) before register allocation.
+       x86-64 keeps the native x87 path and skips this. */
+    for (fn = prog->funcs; fn != NULL; fn = fn->next)
+        ir_soften_f80(fn);
+#endif
     for (fn = prog->funcs; fn != NULL; fn = fn->next)
         regalloc(fn);
 

@@ -288,6 +288,14 @@ regalloc(struct ir_func *fn)
     is_float = arena_zalloc(fn->arena, ntemps * sizeof(int));
     is_i64 = arena_zalloc(fn->arena, ntemps * sizeof(int));
     is_int = arena_alloc(fn->arena, ntemps * sizeof(int));
+    /* 80-bit extended (long double) temps are a class of their own: never a
+       register, always a 16-byte memory slot the x87 emitter reads with
+       fld/fstp.  ir_classify_f80 is all-zero unless the function uses long
+       double, so nldspills stays 0 and nothing changes for every other
+       program. */
+    int *is_f80 = arena_zalloc(fn->arena, ntemps * sizeof(int));
+    unsigned char *f80b = arena_zalloc(fn->arena, ntemps);
+    ir_classify_f80(fn, f80b);
     /* Move-coalescing hint: for a copy or two-address op, the source operand
        whose register the destination would like to reuse (-1 = none). */
     int *hint = arena_alloc(fn->arena, ntemps * sizeof(int));
@@ -361,8 +369,12 @@ regalloc(struct ir_func *fn)
     (void)is_i64;
     (void)max_pair;
     (void)int_num_regs;
-    for (t = 0; t < ntemps; t++)
-        is_int[t] = !is_float[t];
+    for (t = 0; t < ntemps; t++) {
+        is_f80[t] = f80b[t];
+        if (is_f80[t])
+            is_float[t] = 0;            /* not an xmm value */
+        is_int[t] = !is_float[t] && !is_f80[t];
+    }
 
     mark_float_cross(fn, first_def, last_use, is_float, call_pos, ncall,
                      float_cross);
@@ -388,6 +400,10 @@ regalloc(struct ir_func *fn)
     fn->nfspills = linscan(fn, first_def, last_use,
                    is_float, FP_NUM_REGS, FP_FIRST_REG, 8, float_cross, NULL,
                    hint);
+    /* f80 temps: num_regs 0 means the spill-everything path, one 16-byte slot
+       per temp (the x86-64 x87 slot the SysV long double ABI uses). */
+    fn->nldspills = linscan(fn, first_def, last_use,
+                    is_f80, 0, 0, 16, NULL, NULL, NULL);
 
     arena_release(fn->arena, m);
 }

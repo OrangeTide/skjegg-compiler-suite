@@ -322,9 +322,16 @@ preprocessor).
 
 The script generates two files in the destination directory:
 
-- **`skjegg.mk`**, an includable Makefile fragment that builds exactly
-  the selected components.  Add `include skjegg/skjegg.mk` to your
-  project's Makefile.
+- **`skjegg.mk`**, a standalone Makefile that builds exactly the selected
+  components.  It is a template: the config section at the top holds
+  `@TOKEN@` placeholders (`SKJEGG`, `BUILD`, `CC`, `CFLAGS`, and the cross
+  tools for the selection) that you substitute for your environment with
+  `sed` or `envsubst`, then build with `make -f skjegg.mk` (the default
+  goal, `skjegg`, builds every tool).  The header lists the recommended
+  values and a ready one-pass `sed` command, and the vendor summary prints
+  the same.  Each section is wrapped in a named `# BEGIN skjegg: <name>` /
+  `# END skjegg: <name>` fence, so a section can be found or sliced with a
+  regex when splicing rules into an existing build.
 - **`update-skjegg.sh`**, a copy of `vendor.sh` with the selection baked
   in, so re-running `./skjegg/update-skjegg.sh` updates without
   repeating arguments.

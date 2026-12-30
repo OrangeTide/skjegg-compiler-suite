@@ -54,6 +54,8 @@ ir_op_is_float_def(int op)
     case IR_FNEG: case IR_FABS: case IR_FSQRT:
     case IR_ITOF:
     case IR_F32TOF64: case IR_F64TOF32:
+    case IR_F64TOF80: case IR_F80TOF64:
+    case IR_F32TOF80: case IR_F80TOF32:
     case IR_FLS: case IR_FLD:
     case IR_FLH:
     case IR_FLDL:
@@ -147,6 +149,66 @@ ir_classify_f32(struct ir_func *fn, unsigned char *out)
        none saw it as double (bit 1): markers 1, never 3. */
     for (t = 0; t < n; t++)
         out[t] = (unsigned char)(out[t] == 1);
+}
+
+void
+ir_classify_f80(struct ir_func *fn, unsigned char *out)
+{
+    struct ir_insn *in;
+    int n = fn->ntemps, t;
+
+    for (t = 0; t < n; t++)
+        out[t] = 0;
+
+#define F80MARK(x) do { \
+        int t_ = (x); \
+        if (t_ >= 0 && t_ < n) out[t_] = 1; \
+    } while (0)
+
+    for (in = fn->head; in; in = in->next) {
+        int w80 = in->imm == FWIDTH_F80;
+        switch (in->op) {
+        /* arithmetic, compares, loads/stores, slots, args, returns and calls:
+           the temps are f80 exactly when the op carries the FWIDTH_F80 tag.
+           Unlike the f32 classifier there is no register-format-versus-wire
+           split for f80, so the boundary ops (FARG/FRETV/FCALL) count too. */
+        case IR_FADD: case IR_FSUB: case IR_FMUL: case IR_FDIV:
+            if (w80) { F80MARK(in->dst); F80MARK(in->a); F80MARK(in->b); }
+            break;
+        case IR_FNEG: case IR_FABS: case IR_FSQRT:
+            if (w80) { F80MARK(in->dst); F80MARK(in->a); }
+            break;
+        case IR_FCMPEQ: case IR_FCMPLT: case IR_FCMPLE:
+            if (w80) { F80MARK(in->a); F80MARK(in->b); }  /* dst is an int flag */
+            break;
+        case IR_FLD: case IR_FLDL: case IR_FCALL: case IR_FCALLI:
+            if (w80) F80MARK(in->dst);
+            break;
+        case IR_FSD:
+            if (w80) F80MARK(in->b);                      /* b is the value */
+            break;
+        case IR_FSTL: case IR_FARG: case IR_FRETV:
+            if (w80) F80MARK(in->a);
+            break;
+        case IR_ITOF:
+            if (w80) F80MARK(in->dst);                    /* a is an int */
+            break;
+        case IR_FTOI: case IR_FROUND:
+            if (w80) F80MARK(in->a);                      /* dst is an int */
+            break;
+        /* conversions name the extended side explicitly, width tag unused */
+        case IR_F64TOF80: case IR_F32TOF80:
+            F80MARK(in->dst);
+            break;
+        case IR_F80TOF64: case IR_F80TOF32:
+            F80MARK(in->a);
+            break;
+        default:
+            break;
+        }
+    }
+
+#undef F80MARK
 }
 
 int

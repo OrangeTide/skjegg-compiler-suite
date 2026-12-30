@@ -67,9 +67,10 @@ use. These are facts about the current compiler, not wishes.
 4. `_Bool` and `<stdbool.h>` are not wired up: the keyword is not lexed. The
    library defines `bool` itself (a typedef or macro), or the lexer gains the
    keyword first.
-5. `long double` has no code generation. Only dead `sizeof`-guarded branches
-   survive, which is how musl-style header helpers compile. The library must
-   avoid real long double arithmetic.
+5. `long double` is a true 80-bit extended type on every target except m68k
+   (native x87 on x86-64, a software 80-bit library elsewhere), so the library
+   may use real long double arithmetic. `printf` formats it with the `L` length
+   modifier (`%Lf`, `%Le`, `%Lg`).
 6. Struct copies are inlined by the backend, not lowered to `memcpy`, so the
    compiler does not require a runtime `memcpy`. The library still provides
    `memcpy` as ordinary API.
@@ -189,7 +190,8 @@ targets.
   The printf family and `snprintf` share one conversion engine (`__vformat`,
   `libc/fmt.h`) that renders to an abstract sink, a memory buffer for snprintf
   and a stream for fprintf, so the formatter is written once. The floating
-  conversions (`f F e E g G a A`) are a compile-time option: `__vformat`
+  conversions (`f F e E g G a A`), including their `long double` form under the
+  `L` length modifier on an f80 target, are a compile-time option: `__vformat`
   compiles them only when `SKJ_LIBC_FLOAT` is defined, so a build that cannot or
   does not want double arithmetic in the link gets an integer-only formatter
   (`fmt_float` and its helpers are then absent from the object, and a float

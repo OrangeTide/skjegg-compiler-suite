@@ -113,8 +113,15 @@ global still gets PLT32).
 - **Rejected (hard error)**: unknown mnemonic or `jCC`/`setCC` suffix; an
   unsupported operand shape (e.g. `add [mem], imm`, `cmp qword ptr [mem], imm`);
   a missing symbol in a branch or rip-relative operand; more than 3 operands.
+- **x87 (80-bit extended / long double)**: the subset the backend emits for a
+  `long double` value, in the memory-resident model: `fld`/`fstp` with a
+  `tbyte`/`qword`/`dword ptr [mem]` operand, `fild`/`fisttp` (`dword`/`qword`),
+  the register-stack `faddp`/`fsubp`/`fmulp`/`fdivp st(1), st`, `fucomip st,
+  st(1)`, `fchs`, `fabs`, and `fstp st(0)`.  The `tbyte` size specifier and
+  `st`/`st(N)` operands are recognized.  No other x87 instruction is encoded.
 - **Absent from the dispatch** (die as unknown mnemonic): `movabs` (chosen
-  automatically); x87, AVX/VEX/EVEX, segment, system/privileged; `cmov* bsr bsf
+  automatically); the rest of x87, AVX/VEX/EVEX, segment, system/privileged;
+  `cmov* bsr bsf
   xchg xadd cmpxchg lock pause hlt ud2 int3 mfence sfence lfence cdqe cwde bswap`;
   the aligned/packed SSE moves `movaps movapd movups movdqa pxor addps`; `comisd
   comiss sqrtss`; and every string form other than `rep movsq`.

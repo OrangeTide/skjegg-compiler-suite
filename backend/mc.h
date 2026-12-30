@@ -213,6 +213,33 @@ void mc_movq_to_xmm(struct mc *m, int xmm_dst, int gpr_src);
 void mc_movd_from_xmm(struct mc *m, int gpr_dst, int xmm_src);
 void mc_movd_to_xmm(struct mc *m, int xmm_dst, int gpr_src);
 
+/* ---- x87 (80-bit extended, long double).  Memory-resident model: operands and
+   results live in 10-byte (tbyte) stack slots; each op loads its operands onto
+   the x87 register stack, computes, and stores the result back.  The loads and
+   stores name a base+disp memory operand and the size they read: tbyte for the
+   extended value itself, qword/dword for a double/single conversion, and the
+   integer forms for int<->extended.  The register-stack ops take no operand
+   (they act on st0/st1).  Only the x86-64 selector emits these; both sinks
+   encode them (the byte sink for the JIT, the text sink for the AOT path). */
+void mc_fld_t(struct mc *m, int base, int32_t disp);      /* push tbyte [mem] */
+void mc_fstp_t(struct mc *m, int base, int32_t disp);     /* pop  tbyte [mem] */
+void mc_fld64(struct mc *m, int base, int32_t disp);      /* push f64 (widen) */
+void mc_fstp64(struct mc *m, int base, int32_t disp);     /* pop -> f64 (narrow) */
+void mc_fld32(struct mc *m, int base, int32_t disp);      /* push f32 (widen) */
+void mc_fstp32(struct mc *m, int base, int32_t disp);     /* pop -> f32 (narrow) */
+void mc_fild32(struct mc *m, int base, int32_t disp);     /* push i32 */
+void mc_fild64(struct mc *m, int base, int32_t disp);     /* push i64 */
+void mc_fisttp32(struct mc *m, int base, int32_t disp);   /* pop trunc -> i32 */
+void mc_fisttp64(struct mc *m, int base, int32_t disp);   /* pop trunc -> i64 */
+void mc_fchs(struct mc *m);                               /* st0 = -st0 */
+void mc_fabs(struct mc *m);                               /* st0 = |st0| */
+void mc_faddp(struct mc *m);           /* st1 += st0, pop  (st1 + st0) */
+void mc_fsubp(struct mc *m);           /* st1 -= st0, pop  (st1 - st0) */
+void mc_fmulp(struct mc *m);           /* st1 *= st0, pop  (st1 * st0) */
+void mc_fdivp(struct mc *m);           /* st1 /= st0, pop  (st1 / st0) */
+void mc_fucomip1(struct mc *m);        /* fucomip st,st(1): cmp st0,st1; pop st0 */
+void mc_fpop(struct mc *m);            /* fstp st(0): discard the stack top */
+
 /* ---- Inline assembly: emit a verbatim assembly string (basic asm, no
    operands).  The text sink writes the line; the byte sink has no assembler and
    reports the string unsupported through its error channel. */

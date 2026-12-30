@@ -1866,6 +1866,7 @@ global_elsz(struct ir_global *g)
     case IR_I64: return 8;
     case IR_F32: return 4;
     case IR_F64: return 8;
+    case IR_F80: return 16;             /* 80-bit extended in a 16-byte slot */
     default:     return 2;              /* pointer: 16-bit on this target */
     }
 }
@@ -1932,6 +1933,21 @@ emit_globals(FILE *out, struct ir_program *prog)
         }
         if (g->inits) {
             emit_init_image(out, g);
+            continue;
+        }
+        if (g->base_type == IR_F80) {
+            /* long double: 10 canonical little-endian payload bytes (mantissa
+               in init_ivals[0], sign/exp in init_ivals[1]) then 6 zero bytes.
+               Bytes, not .word, so the image stays little-endian on this
+               big-endian target, matching how runtime/f80.c reads it. */
+            unsigned long long mant = (unsigned long long)g->init_ivals[0];
+            unsigned se = (unsigned)(g->init_ivals[1] & 0xffff);
+            for (k = 0; k < 8; k++)
+                fprintf(out, "\t.byte %d\n",
+                        (int)((mant >> (8 * k)) & 0xff));
+            fprintf(out, "\t.byte %d\n", (int)(se & 0xff));
+            fprintf(out, "\t.byte %d\n", (int)((se >> 8) & 0xff));
+            fprintf(out, "\t.space 6\n");
             continue;
         }
         if (g->is_strobj) {

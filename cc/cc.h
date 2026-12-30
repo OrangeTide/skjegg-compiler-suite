@@ -35,6 +35,43 @@
 #define CC_WIDE_NATURAL_BITS \
     ((CC_LONG_SIZE > CC_INT_SIZE) ? (CC_LONG_SIZE * 8) : 64)
 
+/* 80-bit extended `long double` support.  Native x87 on x86-64; the software
+   path (the ir_soften_f80 pass plus runtime/f80.c) covers the other targets.
+   Gated per target so a target lowers long double to IR_F80 only once its
+   pipeline handles it: elsewhere reject_ldouble keeps the clear "use double"
+   diagnostic (m68k, whose 68881 format is out of scope, stays rejected).
+   See doc/plans/f80-long-double.md. */
+#ifndef CC_HAS_F80
+#  if SKJ_ISA == SKJ_ISA_X86_64 || SKJ_ISA == SKJ_ISA_ARM64 \
+      || SKJ_ISA == SKJ_ISA_RV32 || SKJ_ISA == SKJ_ISA_RV64 \
+      || SKJ_ISA == SKJ_ISA_MIPS || SKJ_ISA == SKJ_ISA_ARM32 \
+      || SKJ_ISA == SKJ_ISA_WASM32 || SKJ_ISA == SKJ_ISA_TMS9995
+#    define CC_HAS_F80 1
+#  else
+#    define CC_HAS_F80 0        /* m68k: 68881 80-in-96 format out of scope */
+#  endif
+#endif
+
+/* Whether a long double can be RETURNED from a function.  Native x87 returns in
+   st0 (x86-64); the software targets have not wired a return convention yet. */
+#ifndef CC_F80_RET
+#  if SKJ_ISA == SKJ_ISA_X86_64
+#    define CC_F80_RET 1
+#  else
+#    define CC_F80_RET 0
+#  endif
+#endif
+
+/* Whether the backend emits native x87 for f80 ops (x86-64), as opposed to the
+   software path (the ir_soften_f80 pass lowering them to helper calls). */
+#ifndef CC_F80_NATIVE
+#  if SKJ_ISA == SKJ_ISA_X86_64
+#    define CC_F80_NATIVE 1
+#  else
+#    define CC_F80_NATIVE 0
+#  endif
+#endif
+
 /****************************************************************
  * Tokens
  ****************************************************************/
@@ -103,6 +140,7 @@ struct cc_token {
     int col;
     int is_float;
     int is_half;
+    int is_ldouble; /* floating literal with an l/L suffix (long double) */
     int is_long;    /* integer literal with an l/L suffix or too big for int */
     int is_llong;   /* integer literal with an ll/LL suffix */
     int is_unsigned;/* integer literal that resolves to an unsigned type */
